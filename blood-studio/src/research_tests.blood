@@ -19,7 +19,6 @@ fn test_claim() -> ResearchClaim {
         claim_id: "claim-001",
         claim_text: "AI adoption is changing technology workflows.",
         kind: .Fact,
-        source_ids: ["src-001".to_owned()],
         evidence: [ResearchEvidence {
             source_id: "src-001",
             excerpt: "The source describes changes in technology workflows.",
@@ -128,7 +127,6 @@ test "claims require linked sources and matching evidence" {
         claim_id: "claim-orphan",
         claim_text: "A claim with no source.",
         kind: .Fact,
-        source_ids: ["missing-source".to_owned()],
         evidence: [ResearchEvidence {
             source_id: "missing-source",
             excerpt: "Unlinked evidence.",
