@@ -28,8 +28,14 @@ jobs:
         with:
           version: "0.0.29"
       - name: Check Blood package
-        run: blood check blood-studio/
+        working-directory: blood-studio
+        run: blood check
       - name: Test approval and QA gates
-        run: blood test blood-studio/
+        working-directory: blood-studio
+        run: blood test
       - name: Lint Blood package
-        run: blood lint blood-studio/
+        working-directory: blood-studio
+        run: blood lint
+      - name: Run Blood Studio CLI
+        working-directory: blood-studio
+        run: blood run
