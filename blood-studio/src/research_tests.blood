@@ -1,8 +1,38 @@
 namespace studio.research
 
-test "valid research request is accepted" {
+fn test_source() -> ResearchSource {
+    ResearchSource {
+        source_id: "src-001",
+        canonical_url: "https://example.org/research",
+        publisher: "Example Research Institute",
+        title: "AI Research Report",
+        published_at: "2026-12-15T00:00:00Z",
+        retrieved_at: "2027-01-01T00:00:00Z",
+        content_hash: "sha256:0123456789012345678901234567890123456789012345678901234567890123",
+        kind: .Primary,
+        state: .Retrieved,
+    }
+}
+
+fn test_claim() -> ResearchClaim {
+    ResearchClaim {
+        claim_id: "claim-001",
+        claim_text: "AI adoption is changing technology workflows.",
+        kind: .Fact,
+        source_ids: ["src-001"],
+        evidence: [ResearchEvidence {
+            source_id: "src-001",
+            excerpt: "The source describes changes in technology workflows.",
+            location: "page 4, section 2",
+        }],
+        uncertainty_note: "",
+    }
+}
+
+test "valid research request requires an idempotency key" {
     let request = ResearchRequest {
         request_id: "research-001",
+        idempotency_key: "research-001:rev-1",
         topic: "AI technology developments",
         language: "mr-IN",
         audience: "General audience",
@@ -10,11 +40,22 @@ test "valid research request is accepted" {
         question_count: 5,
     }
     assert request_is_valid(request)
+    let missing_key = ResearchRequest {
+        request_id: "research-002",
+        idempotency_key: " ",
+        topic: "AI technology developments",
+        language: "mr-IN",
+        audience: "General audience",
+        requested_source_count: 10,
+        question_count: 5,
+    }
+    assert !request_is_valid(missing_key)
 }
 
-test "research request with excessive source limit is rejected" {
+test "research request rejects excessive collection limits" {
     let request = ResearchRequest {
-        request_id: "research-002",
+        request_id: "research-003",
+        idempotency_key: "research-003:rev-1",
         topic: "AI technology developments",
         language: "mr-IN",
         audience: "General audience",
@@ -24,76 +65,128 @@ test "research request with excessive source limit is rejected" {
     assert !request_is_valid(request)
 }
 
-test "only retrieved sources with complete provenance are usable" {
-    let source = ResearchSource {
-        source_id: "src-001",
-        canonical_url: "https://example.org/research",
-        publisher: "Example Research Institute",
-        title: "AI Research Report",
-        published_at: "2026-12-15",
-        retrieved_at: "2027-01-01T00:00:00Z",
-        content_hash: "sha256:fixture",
-        kind: .Primary,
-        state: .Retrieved,
-    }
+test "only retrieved HTTPS sources with complete SHA256 provenance are usable" {
+    let source = test_source()
     assert source_is_usable(source)
     let candidate = ResearchSource {
         source_id: "src-002",
         canonical_url: "https://example.org/candidate",
         publisher: "Example Research Institute",
         title: "Candidate source",
-        published_at: "2026-12-15",
+        published_at: "2026-12-15T00:00:00Z",
         retrieved_at: "2027-01-01T00:00:00Z",
-        content_hash: "sha256:fixture",
+        content_hash: "sha256:0123456789012345678901234567890123456789012345678901234567890123",
         kind: .Secondary,
         state: .Candidate,
     }
     assert !source_is_usable(candidate)
+    let invalid_hash = ResearchSource {
+        source_id: "src-003",
+        canonical_url: "https://example.org/invalid-hash",
+        publisher: "Example Research Institute",
+        title: "Invalid hash",
+        published_at: "2026-12-15T00:00:00Z",
+        retrieved_at: "2027-01-01T00:00:00Z",
+        content_hash: "sha256:short",
+        kind: .Secondary,
+        state: .Retrieved,
+    }
+    assert !source_is_usable(invalid_hash)
+    let insecure = ResearchSource {
+        source_id: "src-004",
+        canonical_url: "http://example.org/insecure",
+        publisher: "Example Research Institute",
+        title: "Insecure URL",
+        published_at: "2026-12-15T00:00:00Z",
+        retrieved_at: "2027-01-01T00:00:00Z",
+        content_hash: "sha256:0123456789012345678901234567890123456789012345678901234567890123",
+        kind: .Secondary,
+        state: .Retrieved,
+    }
+    assert !source_is_usable(insecure)
+}
+
+test "evidence must resolve to a retrieved source" {
+    let source = test_source()
+    let evidence = ResearchEvidence {
+        source_id: "src-001",
+        excerpt: "A relevant excerpt.",
+        location: "page 4",
+    }
+    assert evidence_is_usable(evidence, [source])
+    let orphan = ResearchEvidence {
+        source_id: "missing-source",
+        excerpt: "An excerpt without a source.",
+        location: "page 1",
+    }
+    assert !evidence_is_usable(orphan, [source])
+}
+
+test "claims require linked sources and matching evidence" {
+    let source = test_source()
+    let claim = test_claim()
+    assert claim_is_ready_for_fact_check(claim, [source])
+    let orphan_claim = ResearchClaim {
+        claim_id: "claim-orphan",
+        claim_text: "A claim with no source.",
+        kind: .Fact,
+        source_ids: ["missing-source"],
+        evidence: [ResearchEvidence {
+            source_id: "missing-source",
+            excerpt: "Unlinked evidence.",
+            location: "page 1",
+        }],
+        uncertainty_note: "",
+    }
+    assert !claim_is_ready_for_fact_check(orphan_claim, [source])
 }
 
 test "forecast claims require explicit uncertainty notes" {
+    let source = test_source()
     let forecast = ResearchClaim {
         claim_id: "claim-forecast-001",
         claim_text: "AI adoption may increase in 2027.",
         kind: .Forecast,
-        source_reference_count: 2,
-        evidence_excerpt_count: 2,
+        source_ids: ["src-001"],
+        evidence: [ResearchEvidence {
+            source_id: "src-001",
+            excerpt: "The source presents a projected adoption scenario.",
+            location: "page 8",
+        }],
         uncertainty_note: "This is a forecast, not an established outcome.",
     }
-    assert claim_is_ready_for_fact_check(forecast)
+    assert claim_is_ready_for_fact_check(forecast, [source])
     let unsupported = ResearchClaim {
         claim_id: "claim-forecast-002",
         claim_text: "AI adoption will increase in 2027.",
         kind: .Forecast,
-        source_reference_count: 1,
-        evidence_excerpt_count: 1,
+        source_ids: ["src-001"],
+        evidence: [ResearchEvidence {
+            source_id: "src-001",
+            excerpt: "The source presents a projected adoption scenario.",
+            location: "page 8",
+        }],
         uncertainty_note: "",
     }
-    assert !claim_is_ready_for_fact_check(unsupported)
+    assert !claim_is_ready_for_fact_check(unsupported, [source])
 }
 
-test "research report requires complete provenance and no unresolved gaps" {
+test "research report derives readiness from actual evidence records" {
     let report = ResearchReport {
         report_id: "report-001",
         request_id: "research-001",
-        source_count: 10,
-        claim_count: 25,
-        unresolved_gap_count: 0,
-        all_sources_have_provenance: true,
-        all_claims_have_evidence: true,
-        forecasts_are_labelled: true,
+        sources: [test_source()],
+        claims: [test_claim()],
+        unresolved_gaps: [],
         status: .ReadyForFactCheck,
     }
     assert report_is_ready_for_fact_check(report)
     let blocked = ResearchReport {
         report_id: "report-002",
         request_id: "research-001",
-        source_count: 10,
-        claim_count: 25,
-        unresolved_gap_count: 1,
-        all_sources_have_provenance: true,
-        all_claims_have_evidence: true,
-        forecasts_are_labelled: true,
+        sources: [test_source()],
+        claims: [test_claim()],
+        unresolved_gaps: ["Need a primary source for adoption data."],
         status: .Blocked,
     }
     assert !report_is_ready_for_fact_check(blocked)
