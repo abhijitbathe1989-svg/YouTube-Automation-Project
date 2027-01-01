@@ -41,8 +41,8 @@ pub enum IngestionState {
 }
 
 /// Minimum information needed before a source-transfer adapter can run.
-@derive(std.Eq, std.Show)
-pub struct TransferRequest {
+@derive(Copy, std.Eq, std.Show)
+struct TransferRequest {
     account: AccountEligibility,
     api: ApiAvailability,
     format: SourceFormat,
@@ -52,7 +52,7 @@ pub struct TransferRequest {
 
 /// Fail closed unless the documented API capability and human approval exist.
 /// Text/Markdown payloads are limited to 1,000,000 bytes by the API.
-pub fn transfer_is_allowed(request: TransferRequest) -> bool {
+fn transfer_is_allowed(request: TransferRequest) -> bool {
     request.account == .PersonalGoogleAccount
         && request.api == .PublicPreviewEnabled
         && request.approval == .Approved
@@ -61,6 +61,6 @@ pub fn transfer_is_allowed(request: TransferRequest) -> bool {
 }
 
 /// A source is ready for downstream NotebookLM work only after ingestion.
-pub fn source_is_ready(state: IngestionState) -> bool {
+fn source_is_ready(state: IngestionState) -> bool {
     state == .Active
 }
