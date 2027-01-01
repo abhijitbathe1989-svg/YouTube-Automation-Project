@@ -1,6 +1,61 @@
 namespace studio
 
-/// Lifecycle stages managed by the MVP workflow control plane.
+/// Supported content niches for the universal studio.
+@derive(Copy, std.Eq, std.Show)
+pub enum Niche {
+    AiTechnology,
+    News,
+    Education,
+    ScienceResearch,
+    BusinessFinance,
+    HistoryDocumentary,
+    Entertainment,
+    Gaming,
+    Sports,
+    TravelGeography,
+    HealthEducation,
+    NatureEnvironment,
+    MotivationLifestyle,
+    FoodCooking,
+    KidsFamily,
+}
+
+/// Supported production formats.
+@derive(Copy, std.Eq, std.Show)
+pub enum VideoFormat {
+    ShortVertical,
+    LongForm,
+    Podcast,
+    Documentary,
+    Explainer,
+    Animation,
+}
+
+/// Departments coordinated by the studio orchestrator.
+@derive(Copy, std.Eq, std.Show)
+pub enum Department {
+    Research,
+    FactCheck,
+    Scriptwriting,
+    Voice,
+    Visuals,
+    Editing,
+    Thumbnail,
+    SearchOptimization,
+    QualityAssurance,
+    Publishing,
+    Analytics,
+}
+
+/// A minimal, provider-neutral content request.
+@derive(std.Eq, std.Show)
+pub struct ContentRequest {
+    niche: Niche,
+    format: VideoFormat,
+    duration_seconds: u64,
+}
+
+/// Lifecycle stages managed by the workflow control plane.
 @derive(Copy, std.Eq, std.Show)
 pub enum Stage {
     Intake,
@@ -14,7 +69,7 @@ pub enum Stage {
     ReadyForManualUpload,
 }
 
-/// A named gate signal prevents ambiguous boolean arguments.
+/// Named gate signals prevent ambiguous Boolean arguments.
 @derive(Copy, std.Eq, std.Show)
 enum GateSignal {
     NoApproval,
@@ -30,6 +85,16 @@ enum PublicationGate {
     PublishApprovalMissing,
     BothApprovalsMissing,
     BothApproved,
+}
+
+/// Reject requests that cannot represent a meaningful video.
+pub fn request_is_valid(request: ContentRequest) -> bool {
+    request.duration_seconds > 0
+}
+
+/// Rendering requires both script approval and approved production assets.
+pub fn can_start_rendering(script_gate: GateSignal, assets_gate: GateSignal) -> bool {
+    script_gate == .Approved && assets_gate == .Approved
 }
 
 /// Returns the next stage only when the required gate is satisfied.
@@ -57,6 +122,6 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let _workflow_probe = advance(.Intake, .NoApproval)
     let _publication_probe = can_publish(.BothApprovalsMissing)
     std.sys.Stdio.write_out(std.bytes.of_str(
-        "BLOOD YouTube Studio MVP\\nWorkflow gate core: ready\\nExternal publishing: disabled; human approval required\\n"
+        "BLOOD YouTube Studio\\nDomain model: initialized\\nWorkflow gate core: ready\\nExternal publishing: disabled; human approval required\\n"
     ))?
 }
