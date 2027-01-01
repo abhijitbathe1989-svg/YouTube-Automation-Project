@@ -19,4 +19,44 @@ a{color:inherit}.wrap{max-width:1120px;margin:auto;padding:28px 22px 72px}.top{d
 <section class="section"><h2>Production workflow</h2><div class="steps"><div class="step"><b>Research</b><span>Gather sources and verify claims.</span></div><div class="step"><b>Draft</b><span>Prepare a versioned script.</span></div><div class="step"><b>Approve</b><span>Record human review decisions.</span></div><div class="step"><b>Render & review</b><span>Render locally and review the master.</span></div></div></section>
 <section class="section"><div class="notice"><strong>Deployment scope and current status</strong>This is the separate public project portal. Production actions currently run through the existing Beautiful Earth AI control room. This portal does not claim to provide its own sign-in, channel OAuth, background workers, video rendering or YouTube publishing. Those require a separate backend integration and end-to-end verification.</div></section>
 <footer><span>© YouTube Automation Studio</span><span>Built as a lightweight static website · No secrets are stored in this page</span></footer>
+
+<section class="section" id="agent-factory">
+  <div class="eyebrow">BLOOD / AGENT FACTORY</div>
+  <h2>Agent Factory Quick Actions</h2>
+  <p style="color:var(--muted);max-width:760px">A mobile-first control surface for the 11 production departments. Current preview runs in this page only; persistent registration and live agent execution remain backend work.</p>
+  <div class="grid" id="agent-cards">
+    <article class="card"><div class="num">01 / FACTORY</div><h3>Create All Agents</h3><p>Prepare the complete 11-agent draft catalogue in one action.</p><button class="btn" id="create-all" type="button" style="border:0;cursor:pointer;margin-top:14px">Preview all 11 agents</button></article>
+    <article class="card"><div class="num">02 / EXECUTION</div><h3>Run Agent</h3><p>Unavailable until runtime, authorization and persistent run storage are connected.</p><span class="pill">Backend pending</span></article>
+    <article class="card"><div class="num">03 / ORCHESTRATION</div><h3>Orchestrate</h3><p>Coordinate department dependencies after runtime and queue integration.</p><span class="pill">Backend pending</span></article>
+    <article class="card"><div class="num">04 / WORKFLOWS</div><h3>Create Workflow</h3><p>Draft reusable multi-agent workflows and validate dependencies.</p><span class="pill">Contract in progress</span></article>
+    <article class="card"><div class="num">05 / QUALITY</div><h3>Test Agents</h3><p>Run deterministic contracts and CI tests before enabling agents.</p><span class="pill">CI integration</span></article>
+    <article class="card"><div class="num">06 / GOVERNANCE</div><h3>Approvals</h3><p>Review human decisions. Publishing and external actions require separate approval.</p><span class="pill">Approval service pending</span></article>
+    <article class="card"><div class="num">07 / REPOSITORY</div><h3>GitHub Operations</h3><p>Inspect branches, pull requests and CI. Writes remain approval-gated.</p><span class="pill">Read-only contract</span></article>
+    <article class="card"><div class="num">08 / OBSERVABILITY</div><h3>Monitoring</h3><p>Display real agent health, run history and failures after telemetry is connected.</p><span class="pill">Telemetry pending</span></article>
+  </div>
+  <div class="card" style="margin-top:16px"><h3>Agent catalogue preview</h3><p id="factory-status" aria-live="polite">No draft preview generated. This does not register agents in a database.</p><ol id="factory-list"></ol></div>
+</section>
+<script>
+(() => {
+  const agents = [
+    "Research Agent","Fact-check Agent","Scriptwriting Agent","Voice Agent",
+    "Visuals Agent","Editing Agent","Thumbnail Agent","Search Optimization Agent",
+    "Quality Assurance Agent","Publishing Agent","Analytics Agent"
+  ];
+  const button = document.getElementById("create-all");
+  const status = document.getElementById("factory-status");
+  const list = document.getElementById("factory-list");
+  if (!button || !status || !list) return;
+  button.addEventListener("click", () => {
+    list.replaceChildren();
+    agents.forEach((name) => {
+      const item = document.createElement("li");
+      item.textContent = name + " — Draft";
+      list.appendChild(item);
+    });
+    status.textContent = "Preview generated: 11 draft agent definitions. No agents were persisted or executed.";
+    button.textContent = "Refresh 11-agent preview";
+  });
+})();
+</script>
 </main></body></html>
