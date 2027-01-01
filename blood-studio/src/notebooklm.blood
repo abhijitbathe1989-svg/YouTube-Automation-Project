@@ -1,0 +1,66 @@
+namespace studio.notebooklm
+
+/// Account types supported by the documented public-preview API.
+@derive(Copy, std.Eq, std.Show)
+pub enum AccountEligibility {
+    PersonalGoogleAccount,
+    WorkspaceAccountUnsupported,
+    UnknownAccount,
+}
+
+/// API capability must be explicitly configured; preview is not production GA.
+@derive(Copy, std.Eq, std.Show)
+pub enum ApiAvailability {
+    PublicPreviewEnabled,
+    Disabled,
+    Unknown,
+}
+
+/// Script source formats supported by the Notebook API.
+@derive(Copy, std.Eq, std.Show)
+pub enum SourceFormat {
+    Markdown,
+    PlainText,
+    Pdf,
+}
+
+/// Transfer requires a human-approved script package.
+@derive(Copy, std.Eq, std.Show)
+pub enum TransferApproval {
+    NotApproved,
+    Approved,
+}
+
+/// Source ingestion is asynchronous; only Active is usable.
+@derive(Copy, std.Eq, std.Show)
+pub enum IngestionState {
+    NotSubmitted,
+    Processing,
+    Active,
+    Failed,
+}
+
+/// Minimum information needed before a source-transfer adapter can run.
+@derive(std.Eq, std.Show)
+pub struct TransferRequest {
+    account: AccountEligibility,
+    api: ApiAvailability,
+    format: SourceFormat,
+    approval: TransferApproval,
+    content_bytes: u64,
+}
+
+/// Fail closed unless the documented API capability and human approval exist.
+/// Text/Markdown payloads are limited to 1,000,000 bytes by the API.
+pub fn transfer_is_allowed(request: TransferRequest) -> bool {
+    request.account == .PersonalGoogleAccount
+        && request.api == .PublicPreviewEnabled
+        && request.approval == .Approved
+        && request.content_bytes > 0
+        && request.content_bytes <= 1_000_000
+}
+
+/// A source is ready for downstream NotebookLM work only after ingestion.
+pub fn source_is_ready(state: IngestionState) -> bool {
+    state == .Active
+}
