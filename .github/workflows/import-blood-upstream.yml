@@ -1,0 +1,77 @@
+name: Import official BLOOD language source
+
+on:
+  push:
+    branches:
+      - "feat/vendor-blood-upstream-2027-01-01"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: import-blood-upstream
+  cancel-in-progress: false
+
+jobs:
+  import-upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: true
+
+      - name: Fetch pinned official BLOOD source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init /tmp/blood-upstream
+          git -C /tmp/blood-upstream remote add origin https://github.com/anomalyco/blood.git
+          git -C /tmp/blood-upstream fetch --depth 1 origin 9984c25e5b321b3c65999e819417c1ae3aabf1be
+          git -C /tmp/blood-upstream checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/blood-upstream rev-parse HEAD)" = "9984c25e5b321b3c65999e819417c1ae3aabf1be"
+
+      - name: Copy complete source snapshot into blood/
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p blood
+          rsync -a --delete --exclude='.git' /tmp/blood-upstream/ blood/
+          test -s blood/LICENSE
+          test -s blood/README.md
+
+      - name: Record upstream snapshot metadata
+        shell: bash
+        run: |
+          cat > docs/BLOOD_UPSTREAM_SNAPSHOT.md <<'EOF'
+          # Official BLOOD source snapshot
+
+          - Upstream: https://github.com/anomalyco/blood
+          - Upstream branch: dev
+          - Imported commit: 9984c25e5b321b3c65999e819417c1ae3aabf1be
+          - Import location: /blood
+          - License: MIT (see blood/LICENSE)
+          - Import type: source snapshot; upstream Git history is not copied.
+          - Update process: review upstream changes, update the pinned commit in the import workflow, and rerun the import.
+          
+          The vendored source is kept separate from the BLOOD YouTube Studio application in /blood-studio.
+          Do not edit upstream compiler/runtime files for product features without an explicit, reviewable patch.
+          EOF
+
+      - name: Commit imported source to integration branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add blood docs/BLOOD_UPSTREAM_SNAPSHOT.md
+          if git diff --cached --quiet; then
+            echo "The pinned BLOOD source snapshot is already present."
+            exit 0
+          fi
+          git commit -m "Vendor official BLOOD source snapshot [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
