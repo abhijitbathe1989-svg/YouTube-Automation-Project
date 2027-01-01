@@ -41,8 +41,24 @@ test "render requires script narration and visual approval" {
         total_duration_seconds: 900,
         profile: profile,
     }
-    assert render_is_allowed(plan, true, true, true)
-    assert !render_is_allowed(plan, false, true, true)
-    assert !render_is_allowed(plan, true, false, true)
-    assert !render_is_allowed(plan, true, true, false)
+    assert render_is_allowed(plan, RenderReadiness {
+        script_approved: true,
+        narration_ready: true,
+        all_visual_rights_approved: true,
+    })
+    assert !render_is_allowed(plan, RenderReadiness {
+        script_approved: false,
+        narration_ready: true,
+        all_visual_rights_approved: true,
+    })
+    assert !render_is_allowed(plan, RenderReadiness {
+        script_approved: true,
+        narration_ready: false,
+        all_visual_rights_approved: true,
+    })
+    assert !render_is_allowed(plan, RenderReadiness {
+        script_approved: true,
+        narration_ready: true,
+        all_visual_rights_approved: false,
+    })
 }
