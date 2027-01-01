@@ -1,0 +1,61 @@
+namespace studio.timeline
+
+/// Output profile for a long-form landscape video.
+@derive(Copy, std.Eq, std.Show)
+pub struct RenderProfile {
+    width: u64,
+    height: u64,
+    frames_per_second: u64,
+}
+
+/// Aggregate timeline contract produced from approved scene briefs.
+@derive(Copy, std.Eq, std.Show)
+pub struct TimelinePlan {
+    scene_count: u64,
+    total_duration_seconds: u64,
+    profile: RenderProfile,
+}
+
+/// Enforce landscape 16:9 output and a usable frame rate.
+pub fn profile_is_valid(profile: RenderProfile) -> bool {
+    profile.width > 0
+        && profile.height > 0
+        && profile.width * 9 == profile.height * 16
+        && profile.frames_per_second >= 24
+        && profile.frames_per_second <= 60
+}
+
+/// Reject empty timelines and invalid render profiles.
+pub fn timeline_is_valid(plan: TimelinePlan) -> bool {
+    plan.scene_count > 0
+        && plan.total_duration_seconds > 0
+        && profile_is_valid(plan.profile)
+}
+
+/// Render readiness requires editorial approval, complete narration,
+/// approved visual rights, and a structurally valid timeline.
+pub fn render_is_allowed(
+    plan: TimelinePlan,
+    script_approved: bool,
+    narration_ready: bool,
+    all_visual_rights_approved: bool,
+) -> bool {
+    timeline_is_valid(plan)
+        && script_approved
+        && narration_ready
+        && all_visual_rights_approved
+}
+
+pub fn timeline_probe() -> bool {
+    let profile = RenderProfile {
+        width: 1920,
+        height: 1080,
+        frames_per_second: 30,
+    }
+    let plan = TimelinePlan {
+        scene_count: 24,
+        total_duration_seconds: 600,
+        profile: profile,
+    }
+    timeline_is_valid(plan)
+}
