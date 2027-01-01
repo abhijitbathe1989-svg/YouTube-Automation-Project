@@ -1,22 +1,32 @@
-# BLOOD YouTube Studio — MVP core
+# BLOOD YouTube Studio
 
-This package is the first Blood-native workflow control-plane slice.
+BLOOD-native workflow control plane and autopilot policy core.
 
-## What it does
+## Autopilot modes
 
-- Models the content-production lifecycle.
-- Blocks production until the script is approved.
-- Blocks progression when video QA fails.
-- Requires final-video approval and a separate publish approval.
-- Stops at `ReadyForManualUpload`; no external upload or publishing action is available.
+- **Manual:** every action requires a human decision.
+- **Assisted:** AI can prepare recommendations and drafts; execution remains human-controlled.
+- **Supervised:** safe research and production tasks can run automatically; sensitive actions require approval.
+- **Autonomous:** the pipeline can run approved safe tasks end-to-end, but cannot publish, exceed budgets, delete content, change credentials, or change channel settings without approval.
+- **Continuous:** autonomous policy plus recurring monitoring and improvement loops; it inherits every critical approval gate.
+
+The current implementation provides a deterministic, typed policy decision function. It does not yet provide a scheduler, agent runtime, provider integrations, persistent job queue, or YouTube upload implementation.
+
+## Safety invariants
+
+- Publishing always requires a separate human approval.
+- Spending above configured limits requires approval.
+- Deletion, credential changes, and channel-setting changes require approval.
+- Script approval and final-video QA gates remain independent.
+- A policy decision is not proof that an external action has executed.
 
 ## Validate
 
-```sh
-blood check blood-studio/
-blood test blood-studio/
-blood lint blood-studio/
-blood run blood-studio/
-```
+Run inside `blood-studio/`:
 
-See [the MVP architecture and limitations](../docs/BLOOD_YOUTUBE_STUDIO_MVP.md).
+```sh
+blood check
+blood test
+blood lint
+blood run
+```

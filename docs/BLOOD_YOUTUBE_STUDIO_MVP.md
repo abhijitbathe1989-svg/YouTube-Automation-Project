@@ -1,42 +1,53 @@
-# BLOOD YouTube Studio MVP
+# BLOOD YouTube Studio
 
-## Implementation approach
+## BLOOD-first implementation
 
-This repository consumes the upstream Blood language from `anomalyco/blood`; it does not fork or modify that upstream project. The first implementation slice is an isolated Blood package under `blood-studio/`.
+The application consumes the upstream Blood language from `anomalyco/blood`; it does not fork or modify that repository. The application control plane and autopilot policy are implemented in BLOOD. External capabilities such as model inference, speech synthesis, image/video generation, rendering, storage, and YouTube API access will be integrated through explicit adapters where BLOOD's current runtime or ecosystem does not provide those capabilities.
 
-Upstream source reviewed: `anomalyco/blood`, branch `dev`. Its README identifies Blood as an early pre-alpha general-purpose language that compiles to native code and WebAssembly. The package pins compiler toolchain `0.0.29` to match the upstream coding-agent skill snapshot used for this implementation. Windows support is experimental; CI uses Linux x86-64.
+## Autopilot modes
 
-## Current MVP scope
+| Mode | Behaviour | Approval boundary |
+|---|---|---|
+| Manual | Human drives every action | Every action |
+| Assisted | AI prepares suggestions and drafts | Human executes actions |
+| Supervised | Automates safe research and production tasks | Publishing and sensitive actions |
+| Autonomous | Runs the approved production pipeline | Publishing, over-budget spend, deletion, credentials, channel settings |
+| Continuous | Runs recurring monitoring and improvement loops | Same critical gates as Autonomous |
 
-- Blood workflow lifecycle model.
-- Explicit script-approval gate before production.
-- QA gate before final review.
-- Separate final-video approval and publish approval.
-- Terminal state is `ReadyForManualUpload`; this MVP does not perform YouTube uploads.
-- Tests cover approval and quality-gate bypass attempts.
+The typed `autopilot_decision` function returns a policy decision only. It does not execute actions, grant credentials, schedule jobs, or publish videos.
 
-## Approval and side-effect policy
+## Non-negotiable safety invariants
 
-- No YouTube OAuth credentials are stored.
-- No network upload or public publishing operation is implemented.
-- No merge or deployment is performed.
-- No external repository is modified.
-- The existing GitHub Pages workflow remains unchanged.
-- Future upload integration must default to private/unlisted and require a distinct human publish approval.
+- Publishing requires a distinct human approval in every mode.
+- Spending beyond configured limits requires approval.
+- Deleting content requires approval.
+- Credential and channel-setting changes require approval.
+- Script approval and final QA remain independent workflow gates.
+- Continuous mode cannot relax any of these restrictions.
+- All future external actions must be auditable and idempotent where applicable.
 
-## One-day MVP boundary
+## Current implementation boundary
 
-This is the first executable control-plane slice, not a complete autonomous video factory. Research-provider integrations, LLM script generation, TTS, image/video generation, FFmpeg rendering, asset-rights verification, channel OAuth, upload, scheduling, and analytics remain follow-on work packages. The 15 niche profiles are an architecture target and are not yet implemented as production pipelines.
+Implemented:
+- BLOOD workflow lifecycle and approval gates.
+- Five typed autopilot modes.
+- Typed action classification and deterministic policy decisions.
+- Tests for safe automation and sensitive-action boundaries.
+
+Not yet implemented:
+- Agent execution runtime and task queue.
+- Scheduler and continuous triggers.
+- AI provider, TTS, image/video, and FFmpeg adapters.
+- Persistent budgets, per-channel permissions, audit database, dashboard controls.
+- YouTube OAuth, upload, and analytics integrations.
 
 ## Validation
 
-Run from the repository root after installing the pinned Blood compiler:
+Run from `blood-studio/` with the pinned Blood compiler:
 
 ```sh
-blood check blood-studio/
-blood test blood-studio/
-blood lint blood-studio/
-blood run blood-studio/
+blood check
+blood test
+blood lint
+blood run
 ```
-
-The GitHub Actions workflow installs the pinned compiler and runs check, test, and lint. A green CI result is required before this slice is treated as validated.
