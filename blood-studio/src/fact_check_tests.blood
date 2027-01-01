@@ -2,39 +2,39 @@ namespace studio.fact_check
 
 fn test_research_report() -> studio.research.ResearchReport {
     let source_a = studio.research.ResearchSource {
-        source_id: "src-a",
-        canonical_url: "https://example.org/primary",
-        publisher: "Example Primary Publisher",
-        title: "Primary report",
-        published_at: "2026-12-15T00:00:00Z",
-        retrieved_at: "2027-01-01T00:00:00Z",
-        content_hash: "sha256:0123456789012345678901234567890123456789012345678901234567890123",
+        source_id: "src-a".to_owned(),
+        canonical_url: "https://example.org/primary".to_owned(),
+        publisher: "Example Primary Publisher".to_owned(),
+        title: "Primary report".to_owned(),
+        published_at: "2026-12-15T00:00:00Z".to_owned(),
+        retrieved_at: "2027-01-01T00:00:00Z".to_owned(),
+        content_hash: "sha256:0123456789012345678901234567890123456789012345678901234567890123".to_owned(),
         kind: .Primary,
         state: .Retrieved,
     }
     let source_b = studio.research.ResearchSource {
-        source_id: "src-b",
-        canonical_url: "https://example.net/secondary",
-        publisher: "Example Secondary Publisher",
-        title: "Secondary review",
-        published_at: "2026-12-20T00:00:00Z",
-        retrieved_at: "2027-01-01T00:00:00Z",
-        content_hash: "sha256:1123456789012345678901234567890123456789012345678901234567890123",
+        source_id: "src-b".to_owned(),
+        canonical_url: "https://example.net/secondary".to_owned(),
+        publisher: "Example Secondary Publisher".to_owned(),
+        title: "Secondary review".to_owned(),
+        published_at: "2026-12-20T00:00:00Z".to_owned(),
+        retrieved_at: "2027-01-01T00:00:00Z".to_owned(),
+        content_hash: "sha256:1123456789012345678901234567890123456789012345678901234567890123".to_owned(),
         kind: .Secondary,
         state: .Retrieved,
     }
     let claim = studio.research.ResearchClaim {
-        claim_id: "claim-001",
-        claim_text: "A documented AI system was released.",
+        claim_id: "claim-001".to_owned(),
+        claim_text: "A documented AI system was released.".to_owned(),
         kind: .Fact,
-        source_id: "src-a",
-        evidence_excerpt: "The primary report records the release.",
-        evidence_location: "section 1",
-        uncertainty_note: "",
+        source_id: "src-a".to_owned(),
+        evidence_excerpt: "The primary report records the release.".to_owned(),
+        evidence_location: "section 1".to_owned(),
+        uncertainty_note: "".to_owned(),
     }
     studio.research.ResearchReport {
-        report_id: "research-report-001",
-        request_id: "research-request-001",
+        report_id: "research-report-001".to_owned(),
+        request_id: "research-request-001".to_owned(),
         sources: [source_a.clone(), source_b.clone()],
         claims: [claim],
         unresolved_gaps: [],
@@ -44,145 +44,145 @@ fn test_research_report() -> studio.research.ResearchReport {
 
 fn test_supported_decision() -> FactCheckDecision {
     FactCheckDecision {
-        claim_id: "claim-001",
+        claim_id: "claim-001".to_owned(),
         verdict: .Supported,
-        rationale: "A second retrieved source records the same event.",
-        checked_at: "2027-01-01T00:00:00Z",
-        method: "Cross-source documentary comparison",
-        checked_source_id: "src-b",
-        evidence_excerpt: "The secondary review records the release.",
-        evidence_location: "paragraph 3",
-        uncertainty_note: "",
+        rationale: "A second retrieved source records the same event.".to_owned(),
+        checked_at: "2027-01-01T00:00:00Z".to_owned(),
+        method: "Cross-source documentary comparison".to_owned(),
+        checked_source_id: "src-b".to_owned(),
+        evidence_excerpt: "The secondary review records the release.".to_owned(),
+        evidence_location: "paragraph 3".to_owned(),
+        uncertainty_note: "".to_owned(),
     }
 }
 
-test "supported decision requires a second retrieved source and evidence" {
+test "supported decision requires a second retrieved source and evidence".to_owned() {
     let research = test_research_report()
     assert decision_is_valid(test_supported_decision(), research)
     let same_source = FactCheckDecision {
-        claim_id: "claim-001",
+        claim_id: "claim-001".to_owned(),
         verdict: .Supported,
-        rationale: "Only the original source was checked.",
-        checked_at: "2027-01-01T00:00:00Z",
-        method: "Source review",
-        checked_source_id: "src-a",
-        evidence_excerpt: "The source repeats its own statement.",
-        evidence_location: "section 1",
-        uncertainty_note: "",
+        rationale: "Only the original source was checked.".to_owned(),
+        checked_at: "2027-01-01T00:00:00Z".to_owned(),
+        method: "Source review".to_owned(),
+        checked_source_id: "src-a".to_owned(),
+        evidence_excerpt: "The source repeats its own statement.".to_owned(),
+        evidence_location: "section 1".to_owned(),
+        uncertainty_note: "".to_owned(),
     }
     assert !decision_is_valid(same_source, research)
     let no_excerpt = FactCheckDecision {
-        claim_id: "claim-001",
+        claim_id: "claim-001".to_owned(),
         verdict: .Supported,
-        rationale: "A second source was checked.",
-        checked_at: "2027-01-01T00:00:00Z",
-        method: "Cross-source review",
-        checked_source_id: "src-b",
-        evidence_excerpt: " ",
-        evidence_location: "paragraph 3",
-        uncertainty_note: "",
+        rationale: "A second source was checked.".to_owned(),
+        checked_at: "2027-01-01T00:00:00Z".to_owned(),
+        method: "Cross-source review".to_owned(),
+        checked_source_id: "src-b".to_owned(),
+        evidence_excerpt: " ".to_owned(),
+        evidence_location: "paragraph 3".to_owned(),
+        uncertainty_note: "".to_owned(),
     }
     assert !decision_is_valid(no_excerpt, research)
 }
 
-test "uncertain decision requires an uncertainty note" {
+test "uncertain decision requires an uncertainty note".to_owned() {
     let research = test_research_report()
     let uncertain = FactCheckDecision {
-        claim_id: "claim-001",
+        claim_id: "claim-001".to_owned(),
         verdict: .Uncertain,
-        rationale: "Available evidence is incomplete.",
-        checked_at: "2027-01-01T00:00:00Z",
-        method: "Evidence-gap review",
-        checked_source_id: "",
-        evidence_excerpt: "",
-        evidence_location: "",
-        uncertainty_note: "A second reliable source could not be confirmed.",
+        rationale: "Available evidence is incomplete.".to_owned(),
+        checked_at: "2027-01-01T00:00:00Z".to_owned(),
+        method: "Evidence-gap review".to_owned(),
+        checked_source_id: "".to_owned(),
+        evidence_excerpt: "".to_owned(),
+        evidence_location: "".to_owned(),
+        uncertainty_note: "A second reliable source could not be confirmed.".to_owned(),
     }
     assert decision_is_valid(uncertain, research)
     let missing_note = FactCheckDecision {
-        claim_id: "claim-001",
+        claim_id: "claim-001".to_owned(),
         verdict: .Uncertain,
-        rationale: "Available evidence is incomplete.",
-        checked_at: "2027-01-01T00:00:00Z",
-        method: "Evidence-gap review",
-        checked_source_id: "",
-        evidence_excerpt: "",
-        evidence_location: "",
-        uncertainty_note: "",
+        rationale: "Available evidence is incomplete.".to_owned(),
+        checked_at: "2027-01-01T00:00:00Z".to_owned(),
+        method: "Evidence-gap review".to_owned(),
+        checked_source_id: "".to_owned(),
+        evidence_excerpt: "".to_owned(),
+        evidence_location: "".to_owned(),
+        uncertainty_note: "".to_owned(),
     }
     assert !decision_is_valid(missing_note, research)
 }
 
-test "rejected decision needs a rationale" {
+test "rejected decision needs a rationale".to_owned() {
     let research = test_research_report()
     let rejected = FactCheckDecision {
-        claim_id: "claim-001",
+        claim_id: "claim-001".to_owned(),
         verdict: .Rejected,
-        rationale: "The cited evidence contradicts the claim.",
-        checked_at: "2027-01-01T00:00:00Z",
-        method: "Contradiction review",
-        checked_source_id: "src-b",
-        evidence_excerpt: "",
-        evidence_location: "",
-        uncertainty_note: "",
+        rationale: "The cited evidence contradicts the claim.".to_owned(),
+        checked_at: "2027-01-01T00:00:00Z".to_owned(),
+        method: "Contradiction review".to_owned(),
+        checked_source_id: "src-b".to_owned(),
+        evidence_excerpt: "".to_owned(),
+        evidence_location: "".to_owned(),
+        uncertainty_note: "".to_owned(),
     }
     assert decision_is_valid(rejected, research)
     let no_rationale = FactCheckDecision {
-        claim_id: "claim-001",
+        claim_id: "claim-001".to_owned(),
         verdict: .Rejected,
-        rationale: " ",
-        checked_at: "2027-01-01T00:00:00Z",
-        method: "Contradiction review",
-        checked_source_id: "src-b",
-        evidence_excerpt: "",
-        evidence_location: "",
-        uncertainty_note: "",
+        rationale: " ".to_owned(),
+        checked_at: "2027-01-01T00:00:00Z".to_owned(),
+        method: "Contradiction review".to_owned(),
+        checked_source_id: "src-b".to_owned(),
+        evidence_excerpt: "".to_owned(),
+        evidence_location: "".to_owned(),
+        uncertainty_note: "".to_owned(),
     }
     assert !decision_is_valid(no_rationale, research)
 }
 
-test "editorial readiness requires exactly one decision per claim" {
+test "editorial readiness requires exactly one decision per claim".to_owned() {
     let research = test_research_report()
     let report = FactCheckReport {
-        report_id: "fact-check-001",
-        research_report_id: "research-report-001",
+        report_id: "fact-check-001".to_owned(),
+        research_report_id: "research-report-001".to_owned(),
         decisions: [test_supported_decision()],
         status: .ReadyForEditorial,
     }
     assert report_is_ready_for_editorial(report, research)
     let missing = FactCheckReport {
-        report_id: "fact-check-002",
-        research_report_id: "research-report-001",
+        report_id: "fact-check-002".to_owned(),
+        research_report_id: "research-report-001".to_owned(),
         decisions: [],
         status: .ReadyForEditorial,
     }
     assert !report_is_ready_for_editorial(missing, research)
     let duplicate = FactCheckReport {
-        report_id: "fact-check-003",
-        research_report_id: "research-report-001",
+        report_id: "fact-check-003".to_owned(),
+        research_report_id: "research-report-001".to_owned(),
         decisions: [test_supported_decision(), test_supported_decision()],
         status: .ReadyForEditorial,
     }
     assert !report_is_ready_for_editorial(duplicate, research)
 }
 
-test "fact-check report rejects orphaned claims and mismatched research report" {
+test "fact-check report rejects orphaned claims and mismatched research report".to_owned() {
     let research = test_research_report()
     let orphan = FactCheckDecision {
-        claim_id: "missing-claim",
+        claim_id: "missing-claim".to_owned(),
         verdict: .Rejected,
-        rationale: "No matching research claim exists.",
-        checked_at: "2027-01-01T00:00:00Z",
-        method: "Reference validation",
-        checked_source_id: "",
-        evidence_excerpt: "",
-        evidence_location: "",
-        uncertainty_note: "",
+        rationale: "No matching research claim exists.".to_owned(),
+        checked_at: "2027-01-01T00:00:00Z".to_owned(),
+        method: "Reference validation".to_owned(),
+        checked_source_id: "".to_owned(),
+        evidence_excerpt: "".to_owned(),
+        evidence_location: "".to_owned(),
+        uncertainty_note: "".to_owned(),
     }
     assert !decision_is_valid(orphan, research)
     let wrong_parent = FactCheckReport {
-        report_id: "fact-check-004",
-        research_report_id: "different-research-report",
+        report_id: "fact-check-004".to_owned(),
+        research_report_id: "different-research-report".to_owned(),
         decisions: [test_supported_decision()],
         status: .ReadyForEditorial,
     }
