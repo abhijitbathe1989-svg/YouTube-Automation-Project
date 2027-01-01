@@ -75,7 +75,7 @@ pub fn decision_is_valid(
         return false
     }
 
-    let mut original_source_id = ""
+    let original_source_id = ""
     for claim in research.claims {
         if claim.claim_id == decision.claim_id {
             original_source_id = claim.source_id
