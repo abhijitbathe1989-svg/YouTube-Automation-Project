@@ -56,7 +56,7 @@ fn test_supported_decision() -> FactCheckDecision {
     }
 }
 
-test "supported decision requires a second retrieved source and evidence".to_owned() {
+test "supported decision requires a second retrieved source and evidence" {
     let research = test_research_report()
     assert decision_is_valid(test_supported_decision(), research)
     let same_source = FactCheckDecision {
@@ -85,7 +85,7 @@ test "supported decision requires a second retrieved source and evidence".to_own
     assert !decision_is_valid(no_excerpt, research)
 }
 
-test "uncertain decision requires an uncertainty note".to_owned() {
+test "uncertain decision requires an uncertainty note" {
     let research = test_research_report()
     let uncertain = FactCheckDecision {
         claim_id: "claim-001".to_owned(),
@@ -113,7 +113,7 @@ test "uncertain decision requires an uncertainty note".to_owned() {
     assert !decision_is_valid(missing_note, research)
 }
 
-test "rejected decision needs a rationale".to_owned() {
+test "rejected decision needs a rationale" {
     let research = test_research_report()
     let rejected = FactCheckDecision {
         claim_id: "claim-001".to_owned(),
@@ -141,7 +141,7 @@ test "rejected decision needs a rationale".to_owned() {
     assert !decision_is_valid(no_rationale, research)
 }
 
-test "editorial readiness requires exactly one decision per claim".to_owned() {
+test "editorial readiness requires exactly one decision per claim" {
     let research = test_research_report()
     let report = FactCheckReport {
         report_id: "fact-check-001".to_owned(),
@@ -166,7 +166,7 @@ test "editorial readiness requires exactly one decision per claim".to_owned() {
     assert !report_is_ready_for_editorial(duplicate, research)
 }
 
-test "fact-check report rejects orphaned claims and mismatched research report".to_owned() {
+test "fact-check report rejects orphaned claims and mismatched research report" {
     let research = test_research_report()
     let orphan = FactCheckDecision {
         claim_id: "missing-claim".to_owned(),
