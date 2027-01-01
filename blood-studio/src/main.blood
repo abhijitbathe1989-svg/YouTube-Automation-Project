@@ -1,0 +1,42 @@
+namespace studio
+
+/// Lifecycle stages managed by the MVP workflow control plane.
+@derive(Copy, std.Eq, std.Show)
+pub enum Stage {
+    Intake,
+    Research,
+    ScriptDraft,
+    ScriptApproved,
+    Production,
+    Rendered,
+    QaPassed,
+    FinalApproved,
+    ReadyForManualUpload,
+}
+
+/// Returns the next stage only when the required approval or QA gate is satisfied.
+/// This function changes workflow state only; it never uploads or publishes anything.
+pub fn advance(stage: Stage, approval: bool, qa_passed: bool) -> Option<Stage> {
+    match stage {
+        .Intake => .Some(.Research),
+        .Research => .Some(.ScriptDraft),
+        .ScriptDraft => if approval { .Some(.ScriptApproved) } else { .None },
+        .ScriptApproved => .Some(.Production),
+        .Production => .Some(.Rendered),
+        .Rendered => if qa_passed { .Some(.QaPassed) } else { .None },
+        .QaPassed => if approval { .Some(.FinalApproved) } else { .None },
+        .FinalApproved => if approval { .Some(.ReadyForManualUpload) } else { .None },
+        .ReadyForManualUpload => .None,
+    }
+}
+
+/// Publishing requires both final-video approval and a separate publish approval.
+pub fn can_publish(final_video_approved: bool, publish_approved: bool) -> bool {
+    final_video_approved && publish_approved
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(
+        "BLOOD YouTube Studio MVP\nWorkflow gate core: ready\nExternal publishing: disabled; human approval required\n"
+    ))?
+}
