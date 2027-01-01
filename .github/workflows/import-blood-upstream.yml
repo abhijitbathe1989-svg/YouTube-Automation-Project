@@ -1,6 +1,9 @@
 name: Import official BLOOD source snapshot
 
 on:
+  push:
+    branches:
+      - "feat/blood-upstream-source-2027-01-01"
   workflow_dispatch:
     inputs:
       target_branch:
@@ -25,7 +28,7 @@ jobs:
       - name: Validate target branch
         shell: bash
         env:
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch || github.ref_name }}
         run: |
           set -euo pipefail
           [[ "$TARGET_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]
@@ -34,7 +37,7 @@ jobs:
       - name: Checkout target integration branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.target_branch }}
+          ref: ${{ inputs.target_branch || github.ref_name }}
           fetch-depth: 1
           persist-credentials: true
 
