@@ -48,8 +48,8 @@ pub enum Department {
 }
 
 /// A minimal, provider-neutral content request.
-@derive(std.Eq, std.Show)
-pub struct ContentRequest {
+@derive(Copy, std.Eq, std.Show)
+struct ContentRequest {
     niche: Niche,
     format: VideoFormat,
     duration_seconds: u64,
@@ -88,12 +88,12 @@ enum PublicationGate {
 }
 
 /// Reject requests that cannot represent a meaningful video.
-pub fn request_is_valid(request: ContentRequest) -> bool {
+fn request_is_valid(request: ContentRequest) -> bool {
     request.duration_seconds > 0
 }
 
 /// Rendering requires both script approval and approved production assets.
-pub fn can_start_rendering(script_gate: GateSignal, assets_gate: GateSignal) -> bool {
+fn can_start_rendering(script_gate: GateSignal, assets_gate: GateSignal) -> bool {
     script_gate == .Approved && assets_gate == .Approved
 }
 
@@ -119,6 +119,14 @@ fn can_publish(gate: PublicationGate) -> bool {
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let request = ContentRequest {
+        niche: .AiTechnology,
+        format: .ShortVertical,
+        duration_seconds: 45,
+    }
+    let _request_probe = request_is_valid(request)
+    let _render_probe = can_start_rendering(.Approved, .Approved)
+    let _notebooklm_probe = studio.notebooklm.policy_probe()
     let _workflow_probe = advance(.Intake, .NoApproval)
     let _publication_probe = can_publish(.BothApprovalsMissing)
     std.sys.Stdio.write_out(std.bytes.of_str(

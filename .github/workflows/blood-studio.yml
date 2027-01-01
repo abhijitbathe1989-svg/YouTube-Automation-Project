@@ -5,9 +5,11 @@ on:
     branches:
       - "feat/blood-youtube-studio-mvp-2027-01-01"
       - "feat/blood-studio-domain-orchestration-2027-01-01"
+      - "feat/blood-notebooklm-script-automation-2027-01-01"
   pull_request:
     branches:
       - main
+      - "feat/blood-studio-domain-orchestration-2027-01-01"
   workflow_dispatch:
 
 permissions:

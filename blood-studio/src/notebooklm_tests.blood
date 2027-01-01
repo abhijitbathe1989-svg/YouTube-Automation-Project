@@ -1,0 +1,60 @@
+namespace studio.notebooklm
+
+test "NotebookLM transfer requires eligible account and preview API" {
+    let request = TransferRequest {
+        account: .PersonalGoogleAccount,
+        api: .PublicPreviewEnabled,
+        format: .Markdown,
+        approval: .Approved,
+        content_bytes: 1200,
+    }
+    assert transfer_is_allowed(request)
+}
+
+test "Workspace accounts fail closed for public preview" {
+    let request = TransferRequest {
+        account: .WorkspaceAccountUnsupported,
+        api: .PublicPreviewEnabled,
+        format: .Markdown,
+        approval: .Approved,
+        content_bytes: 1200,
+    }
+    assert !transfer_is_allowed(request)
+}
+
+test "script transfer requires explicit approval" {
+    let request = TransferRequest {
+        account: .PersonalGoogleAccount,
+        api: .PublicPreviewEnabled,
+        format: .Markdown,
+        approval: .NotApproved,
+        content_bytes: 1200,
+    }
+    assert !transfer_is_allowed(request)
+}
+
+test "invalid or oversized text payloads are rejected" {
+    let empty = TransferRequest {
+        account: .PersonalGoogleAccount,
+        api: .PublicPreviewEnabled,
+        format: .PlainText,
+        approval: .Approved,
+        content_bytes: 0,
+    }
+    let oversized = TransferRequest {
+        account: .PersonalGoogleAccount,
+        api: .PublicPreviewEnabled,
+        format: .Markdown,
+        approval: .Approved,
+        content_bytes: 1_000_001,
+    }
+    assert !transfer_is_allowed(empty)
+    assert !transfer_is_allowed(oversized)
+}
+
+test "source must reach Active before it is treated as ready" {
+    assert !source_is_ready(.NotSubmitted)
+    assert !source_is_ready(.Processing)
+    assert source_is_ready(.Active)
+    assert !source_is_ready(.Failed)
+}
