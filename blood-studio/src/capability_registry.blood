@@ -1,0 +1,102 @@
+namespace studio.capability_registry
+
+/// Availability state for an action capability. Only Ready capabilities may
+/// be offered for execution; other states remain visible for diagnostics.
+@derive(Copy, std.Eq, std.Show)
+pub enum CapabilityState {
+    Planned,
+    Implemented,
+    Ready,
+    Degraded,
+    Blocked,
+    Disabled,
+}
+
+/// Permission required by the service-side authorization boundary.
+@derive(Copy, std.Eq, std.Show)
+pub enum RequiredPermission {
+    ReadOnly,
+    WorkspaceWrite,
+    ExternalAction,
+    Publish,
+}
+
+/// Describes a callable capability without embedding executable provider code.
+@derive(std.Eq, std.Show)
+pub struct CapabilityDefinition {
+    pub capability_id: str,
+    pub display_name: str,
+    pub version: str,
+    pub description: str,
+    pub state: CapabilityState,
+    pub required_permission: RequiredPermission,
+    pub mutating: bool,
+    pub requires_human_approval: bool,
+}
+
+/// Validate stable identity and metadata.
+pub fn definition_is_valid(capability: CapabilityDefinition) -> bool {
+    !capability.capability_id.trim().is_empty()
+        && !capability.display_name.trim().is_empty()
+        && !capability.version.trim().is_empty()
+        && !capability.description.trim().is_empty()
+}
+
+/// Only Ready capabilities are executable. Mutating capabilities must require
+/// human approval; publication capabilities must always be approval-gated.
+pub fn can_execute(capability: CapabilityDefinition) -> bool {
+    if !definition_is_valid(capability) || capability.state != .Ready {
+        return false
+    }
+    if capability.mutating && !capability.requires_human_approval {
+        return false
+    }
+    if capability.required_permission == .Publish && !capability.requires_human_approval {
+        return false
+    }
+    true
+}
+
+/// Reject duplicate capability IDs in a registry snapshot.
+pub fn registry_has_unique_ids(capabilities: [CapabilityDefinition]) -> bool {
+    let mut index = 0
+    while index < capabilities.len() {
+        let mut other = index + 1
+        while other < capabilities.len() {
+            if capabilities[index].capability_id == capabilities[other].capability_id {
+                return false
+            }
+            other += 1
+        }
+        index += 1
+    }
+    true
+}
+
+/// Probe used by CI. A planned capability must remain non-executable.
+pub fn registry_probe() -> bool {
+    let planned = CapabilityDefinition {
+        capability_id: "agent.run",
+        display_name: "Run Agent",
+        version: "0.1.0",
+        description: "Execute a registered agent through the runtime service.",
+        state: .Planned,
+        required_permission: .WorkspaceWrite,
+        mutating: true,
+        requires_human_approval: true,
+    }
+    let ready_read = CapabilityDefinition {
+        capability_id: "agent.inspect",
+        display_name: "Inspect Agent",
+        version: "0.1.0",
+        description: "Read registered agent metadata.",
+        state: .Ready,
+        required_permission: .ReadOnly,
+        mutating: false,
+        requires_human_approval: false,
+    }
+    definition_is_valid(planned)
+        && !can_execute(planned)
+        && can_execute(ready_read)
+        && registry_has_unique_ids([planned, ready_read])
+}
