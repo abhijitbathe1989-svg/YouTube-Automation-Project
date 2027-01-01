@@ -20,7 +20,7 @@ pub enum AgentPermission {
 }
 
 /// Versioned, provider-neutral agent definition stored in the registry.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub struct AgentDefinition {
     pub agent_id: str,
     pub display_name: str,
