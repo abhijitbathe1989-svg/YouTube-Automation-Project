@@ -33,7 +33,7 @@ pub struct FactCheckDecision {
 }
 
 /// A complete decision ledger for a research report.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub struct FactCheckReport {
     pub report_id: str,
     pub research_report_id: str,
@@ -75,10 +75,10 @@ pub fn decision_is_valid(
         return false
     }
 
-    let original_source_id = ""
+    let original_source_id = "".to_owned()
     for claim in research.claims {
         if claim.claim_id == decision.claim_id {
-            original_source_id = claim.source_id
+            original_source_id = claim.source_id.to_owned()
         }
     }
 
@@ -117,7 +117,7 @@ pub fn report_is_ready_for_editorial(
     }
 
     for claim in research.claims {
-        let matching_decisions = 0
+        let matching_decisions: u64 = 0
         for decision in report.decisions {
             if decision.claim_id == claim.claim_id {
                 matching_decisions += 1
