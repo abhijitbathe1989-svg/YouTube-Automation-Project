@@ -80,7 +80,7 @@ jobs:
       - name: Commit and push source snapshot
         shell: bash
         env:
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch || github.ref_name }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -97,7 +97,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch || github.ref_name }}
         run: |
           if ! gh pr list --head "$TARGET_BRANCH" --base main --state open --json number --jq 'length' | grep -q '[1-9]'; then
             gh pr create --base main --head "$TARGET_BRANCH" \
