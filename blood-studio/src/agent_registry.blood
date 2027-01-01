@@ -1,0 +1,86 @@
+namespace studio.agent_registry
+
+/// Lifecycle state of an agent definition. Registration does not imply execution.
+@derive(Copy, std.Eq, std.Show)
+pub enum AgentStatus {
+    Draft,
+    Registered,
+    Disabled,
+    Blocked,
+}
+
+/// Permission tier requested by an agent. Runtime authorization must still be
+/// enforced by the execution service; this enum is not an access-control system.
+@derive(Copy, std.Eq, std.Show)
+pub enum AgentPermission {
+    ReadOnly,
+    WorkspaceWrite,
+    ExternalAction,
+    Publish,
+}
+
+/// Versioned, provider-neutral agent definition stored in the registry.
+@derive(std.Eq, std.Show)
+pub struct AgentDefinition {
+    pub agent_id: str,
+    pub display_name: str,
+    pub version: str,
+    pub department: studio.Department,
+    pub description: str,
+    pub capabilities: [str],
+    pub permission: AgentPermission,
+    pub status: AgentStatus,
+}
+
+/// Validate required identity and metadata before a definition can be registered.
+pub fn definition_is_valid(agent: AgentDefinition) -> bool {
+    !agent.agent_id.trim().is_empty()
+        && !agent.display_name.trim().is_empty()
+        && !agent.version.trim().is_empty()
+        && !agent.description.trim().is_empty()
+        && agent.capabilities.len() > 0
+}
+
+/// Reject duplicate stable IDs in a proposed registry snapshot.
+pub fn registry_has_unique_ids(agents: [AgentDefinition]) -> bool {
+    let mut index = 0
+    while index < agents.len() {
+        let mut other = index + 1
+        while other < agents.len() {
+            if agents[index].agent_id == agents[other].agent_id {
+                return false
+            }
+            other += 1
+        }
+        index += 1
+    }
+    true
+}
+
+/// A definition is eligible for registration only when valid, uniquely named,
+/// and not marked disabled or blocked. This does not execute the agent.
+pub fn can_register(agent: AgentDefinition, existing: [AgentDefinition]) -> bool {
+    if !definition_is_valid(agent) { return false }
+    if agent.status == .Disabled || agent.status == .Blocked { return false }
+    for registered in existing {
+        if registered.agent_id == agent.agent_id { return false }
+    }
+    true
+}
+
+/// Probe used by CI to ensure the registry contract is linked into the app.
+pub fn registry_probe() -> bool {
+    let agent = AgentDefinition {
+        agent_id: "research-agent",
+        display_name: "Research Agent",
+        version: "0.1.0",
+        department: .Research,
+        description: "Collect dated sources and build a traceable research report.",
+        capabilities: ["research.collect", "research.report"],
+        permission: .ReadOnly,
+        status: .Draft,
+    }
+    definition_is_valid(agent)
+        && can_register(agent, [])
+        && registry_has_unique_ids([agent])
+}
