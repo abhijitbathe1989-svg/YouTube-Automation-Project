@@ -59,9 +59,9 @@ pub fn can_execute(capability: CapabilityDefinition) -> bool {
 
 /// Reject duplicate capability IDs in a registry snapshot.
 pub fn registry_has_unique_ids(capabilities: [CapabilityDefinition]) -> bool {
-    let mut index = 0
+    let index = 0
     while index < capabilities.len() {
-        let mut other = index + 1
+        let other = index + 1
         while other < capabilities.len() {
             if capabilities[index].capability_id == capabilities[other].capability_id {
                 return false
