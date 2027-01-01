@@ -122,3 +122,17 @@ The current BLOOD work includes the domain/workflow foundation and draft Researc
 The Quick Actions dashboard depends on a verified agent registry, runtime, orchestration service, approval service, telemetry and authenticated UI/API boundary. Until those exist, corresponding shortcuts must remain visibly planned or blocked.
 
 This contract does not authorize merging existing pull requests, deployment, credential changes or YouTube publishing.
+
+
+## Parallel implementation status (2027-01-01)
+
+Work is being developed across the following tracks in the same feature branch:
+
+- **Agent catalogue:** 11 department templates and all-or-nothing duplicate validation.
+- **Runtime contract:** queue eligibility, idempotency-key presence, lifecycle transitions and external-action approval checks.
+- **Orchestration contract:** workflow readiness and separate publishing approval.
+- **Mobile UI preview:** responsive quick-action cards and an in-browser draft catalogue preview.
+
+The static web preview does not persist agent definitions. Database-backed registration, authenticated API endpoints, durable queues, worker execution, approval storage and telemetry are still required before live operations can be enabled. The BLOOD runtime and orchestration files currently define policy/state contracts and probes, not production worker services.
+
+CI remains the acceptance gate. Do not mark these workstreams production-ready until the latest uncancelled workflow run passes blood check, blood test, blood lint and blood run.
