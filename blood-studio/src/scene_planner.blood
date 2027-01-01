@@ -47,4 +47,8 @@ pub fn scene_planner_probe() -> bool {
         source_reference_count: 1,
     }
     scene_is_valid(scene)
+        && scene_assets_are_approved(SceneAssetReadiness {
+            scene_valid: true,
+            rights_approved: true,
+        })
 }
