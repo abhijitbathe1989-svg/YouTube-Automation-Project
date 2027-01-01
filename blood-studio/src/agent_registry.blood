@@ -43,9 +43,9 @@ pub fn definition_is_valid(agent: AgentDefinition) -> bool {
 
 /// Reject duplicate stable IDs in a proposed registry snapshot.
 pub fn registry_has_unique_ids(agents: [AgentDefinition]) -> bool {
-    let mut index = 0
+    let index = 0
     while index < agents.len() {
-        let mut other = index + 1
+        let other = index + 1
         while other < agents.len() {
             if agents[index].agent_id == agents[other].agent_id {
                 return false
