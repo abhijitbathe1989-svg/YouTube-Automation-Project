@@ -107,7 +107,6 @@ test "only retrieved HTTPS sources with complete SHA256 provenance are usable" {
 }
 
 test "evidence must resolve to a retrieved source" {
-    let source = test_source()
     let evidence = ResearchEvidence {
         source_id: "src-001",
         excerpt: "A relevant excerpt.",
@@ -123,7 +122,6 @@ test "evidence must resolve to a retrieved source" {
 }
 
 test "claims require linked sources and matching evidence" {
-    let source = test_source()
     let claim = test_claim()
     assert claim_is_ready_for_fact_check(claim, [test_source()])
     let orphan_claim = ResearchClaim {
@@ -142,7 +140,6 @@ test "claims require linked sources and matching evidence" {
 }
 
 test "forecast claims require explicit uncertainty notes" {
-    let source = test_source()
     let forecast = ResearchClaim {
         claim_id: "claim-forecast-001",
         claim_text: "AI adoption may increase in 2027.",
