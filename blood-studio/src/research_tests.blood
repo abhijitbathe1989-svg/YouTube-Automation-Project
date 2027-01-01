@@ -20,7 +20,6 @@ fn test_claim() -> ResearchClaim {
         claim_text: "AI adoption is changing technology workflows.",
         kind: .Fact,
         source_id: "src-001",
-        source_id: "src-001",
         evidence_excerpt: "The source describes changes in technology workflows.",
         evidence_location: "page 4, section 2",
         uncertainty_note: "",
@@ -104,19 +103,18 @@ test "only retrieved HTTPS sources with complete SHA256 provenance are usable" {
     assert !source_is_usable(insecure)
 }
 
-test "evidence must resolve to a retrieved source" {
+test "claim source references must resolve to retrieved sources" {
     assert source_reference_is_usable("src-001", [test_source()])
     assert !source_reference_is_usable("missing-source", [test_source()])
 }
 
-test "claims require linked sources and matching evidence" {
+test "claims require source references and evidence locations" {
     let claim = test_claim()
     assert claim_is_ready_for_fact_check(claim, [test_source()])
     let orphan_claim = ResearchClaim {
         claim_id: "claim-orphan",
         claim_text: "A claim with no source.",
         kind: .Fact,
-        source_id: "missing-source",
         source_id: "missing-source",
         evidence_excerpt: "Unlinked evidence.",
         evidence_location: "page 1",
@@ -131,11 +129,8 @@ test "forecast claims require explicit uncertainty notes" {
         claim_text: "AI adoption may increase in 2027.",
         kind: .Forecast,
         source_id: "src-001",
-        evidence: [ResearchEvidence {
-            source_id: "src-001",
-            excerpt: "The source presents a projected adoption scenario.",
-            location: "page 8",
-        }],
+        evidence_excerpt: "The source presents a projected adoption scenario.",
+        evidence_location: "page 8",
         uncertainty_note: "This is a forecast, not an established outcome.",
     }
     assert claim_is_ready_for_fact_check(forecast, [test_source()])
