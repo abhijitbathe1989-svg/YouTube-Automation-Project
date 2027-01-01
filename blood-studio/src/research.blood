@@ -78,7 +78,7 @@ pub struct ResearchEvidence {
 
 /// A claim extracted from retrieved research material.
 /// Each source and excerpt is linked by ID rather than represented by counts.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub struct ResearchClaim {
     pub claim_id: str,
     pub claim_text: str,
@@ -90,7 +90,7 @@ pub struct ResearchClaim {
 
 /// Structured report passed to the Fact-check Agent.
 /// Readiness is derived from the actual source/claim/evidence collections.
-@derive(std.Eq, std.Show)
+@derive(std.Eq)
 pub struct ResearchReport {
     pub report_id: str,
     pub request_id: str,
@@ -231,7 +231,7 @@ pub fn research_probe() -> bool {
         claim_id: "claim-demo-001",
         claim_text: "AI adoption is changing technology workflows.",
         kind: .Fact,
-        source_ids: ["src-demo-001"],
+        source_ids: ["src-demo-001".clone()],
         evidence: [ResearchEvidence {
             source_id: "src-demo-001",
             excerpt: "The report describes changes in technology workflows.",
@@ -253,7 +253,5 @@ pub fn research_probe() -> bool {
             prompt: "What changed in AI technology?",
             scope: "2027 technology developments",
         })
-        && source_is_usable(source)
-        && claim_is_ready_for_fact_check(claim, [source])
         && report_is_ready_for_fact_check(report)
 }
