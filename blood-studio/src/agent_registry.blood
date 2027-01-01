@@ -84,3 +84,141 @@ pub fn registry_probe() -> bool {
         && can_register(agent, [])
         && registry_has_unique_ids([agent])
 }
+
+
+/// Build the complete first-party BLOOD department agent catalogue in one call.
+/// These are Draft definitions: catalogue creation never starts execution,
+/// changes external systems, uploads media, or publishes to YouTube.
+pub fn create_all_agent_templates() -> [AgentDefinition] {
+    [
+        AgentDefinition {
+            agent_id: "research-agent",
+            display_name: "Research Agent",
+            version: "0.1.0",
+            department: .Research,
+            description: "Collect dated sources and build traceable research reports.",
+            capabilities: ["research.collect", "research.report"],
+            permission: .ReadOnly,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "fact-check-agent",
+            display_name: "Fact-check Agent",
+            version: "0.1.0",
+            department: .FactCheck,
+            description: "Validate claims against traceable independent evidence.",
+            capabilities: ["factcheck.validate", "factcheck.report"],
+            permission: .ReadOnly,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "scriptwriting-agent",
+            display_name: "Scriptwriting Agent",
+            version: "0.1.0",
+            department: .Scriptwriting,
+            description: "Create structured scripts from approved research and briefs.",
+            capabilities: ["script.draft", "script.revise"],
+            permission: .WorkspaceWrite,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "voice-agent",
+            display_name: "Voice Agent",
+            version: "0.1.0",
+            department: .Voice,
+            description: "Prepare narration plans and connect to an approved voice provider.",
+            capabilities: ["voice.plan", "voice.generate"],
+            permission: .WorkspaceWrite,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "visuals-agent",
+            display_name: "Visuals Agent",
+            version: "0.1.0",
+            department: .Visuals,
+            description: "Plan visual assets and prepare sourced image and video briefs.",
+            capabilities: ["visuals.plan", "visuals.asset-brief"],
+            permission: .WorkspaceWrite,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "editing-agent",
+            display_name: "Editing Agent",
+            version: "0.1.0",
+            department: .Editing,
+            description: "Build edit decision lists and coordinate approved media tooling.",
+            capabilities: ["editing.plan", "editing.timeline"],
+            permission: .WorkspaceWrite,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "thumbnail-agent",
+            display_name: "Thumbnail Agent",
+            version: "0.1.0",
+            department: .Thumbnail,
+            description: "Prepare thumbnail concepts, copy and design briefs.",
+            capabilities: ["thumbnail.concept", "thumbnail.review"],
+            permission: .WorkspaceWrite,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "search-optimization-agent",
+            display_name: "Search Optimization Agent",
+            version: "0.1.0",
+            department: .SearchOptimization,
+            description: "Prepare titles, descriptions, tags and discoverability recommendations.",
+            capabilities: ["seo.metadata", "seo.analyze"],
+            permission: .WorkspaceWrite,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "quality-assurance-agent",
+            display_name: "Quality Assurance Agent",
+            version: "0.1.0",
+            department: .QualityAssurance,
+            description: "Run content, policy, provenance and production quality checks.",
+            capabilities: ["qa.validate", "qa.report"],
+            permission: .ReadOnly,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "publishing-agent",
+            display_name: "Publishing Agent",
+            version: "0.1.0",
+            department: .Publishing,
+            description: "Prepare upload packages and publication checklists; never publish without separate approval.",
+            capabilities: ["publishing.package", "publishing.preflight"],
+            permission: .Publish,
+            status: .Draft,
+        },
+        AgentDefinition {
+            agent_id: "analytics-agent",
+            display_name: "Analytics Agent",
+            version: "0.1.0",
+            department: .Analytics,
+            description: "Analyze channel performance and produce evidence-based reports.",
+            capabilities: ["analytics.read", "analytics.report"],
+            permission: .ReadOnly,
+            status: .Draft,
+        },
+    ]
+}
+
+/// Validate the entire catalogue atomically before any caller persists it.
+/// Existing IDs cause the whole batch to be rejected; no partial registration.
+pub fn can_create_all_agents(existing: [AgentDefinition]) -> bool {
+    let templates = create_all_agent_templates()
+    if !registry_has_unique_ids(templates) { return false }
+    for agent in templates {
+        if !can_register(agent, existing) { return false }
+    }
+    true
+}
+
+/// CI probe for one-click bulk catalogue creation.
+pub fn create_all_agents_probe() -> bool {
+    let templates = create_all_agent_templates()
+    templates.len() == 11
+        && registry_has_unique_ids(templates)
+        && can_create_all_agents([])
+}
