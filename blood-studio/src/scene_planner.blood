@@ -24,9 +24,16 @@ pub fn scene_is_valid(scene: SceneBrief) -> bool {
         && scene.source_reference_count > 0
 }
 
+/// Named readiness fields avoid positional Boolean flags at call sites.
+@derive(Copy, std.Eq, std.Show)
+pub struct SceneAssetReadiness {
+    scene_valid: bool,
+    rights_approved: bool,
+}
+
 /// A scene can be rendered only after its asset-rights review is approved.
-pub fn scene_assets_are_approved(scene_valid: bool, rights_approved: bool) -> bool {
-    scene_valid && rights_approved
+pub fn scene_assets_are_approved(readiness: SceneAssetReadiness) -> bool {
+    readiness.scene_valid && readiness.rights_approved
 }
 
 pub fn scene_planner_probe() -> bool {
