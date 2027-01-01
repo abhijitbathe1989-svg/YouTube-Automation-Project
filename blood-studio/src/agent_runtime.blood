@@ -1,0 +1,70 @@
+namespace studio.agent_runtime
+
+/// Execution lifecycle. A state transition is not proof that work ran externally.
+@derive(Copy, std.Eq, std.Show)
+pub enum RunState {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Rejected,
+}
+
+/// Minimal run request. Runtime adapters must enforce authorization server-side.
+@derive(Copy, std.Eq, std.Show)
+pub struct RunRequest {
+    pub agent_status: studio.agent_registry.AgentStatus,
+    pub permission: studio.agent_registry.AgentPermission,
+    pub capability_ready: bool,
+    pub human_approved: bool,
+    pub idempotency_key_present: bool,
+}
+
+/// Determine whether a run may enter the queue.
+/// Publish and external actions always require explicit human approval.
+pub fn may_queue(request: RunRequest) -> bool {
+    if request.agent_status != .Registered || !request.capability_ready
+        || !request.idempotency_key_present {
+        return false
+    }
+    if request.permission == .ExternalAction || request.permission == .Publish {
+        return request.human_approved
+    }
+    true
+}
+
+/// Pure lifecycle transition validator.
+pub fn can_transition(from: RunState, to: RunState) -> bool {
+    match from {
+        .Queued => to == .Running || to == .Cancelled || to == .Rejected,
+        .Running => to == .Succeeded || to == .Failed || to == .Cancelled,
+        .Succeeded => false,
+        .Failed => false,
+        .Cancelled => false,
+        .Rejected => false,
+    }
+}
+
+/// Runtime readiness probe; it never starts a real agent or external task.
+pub fn runtime_probe() -> bool {
+    let safe = RunRequest {
+        agent_status: .Registered,
+        permission: .ReadOnly,
+        capability_ready: true,
+        human_approved: false,
+        idempotency_key_present: true,
+    }
+    let unsafe_publish = RunRequest {
+        agent_status: .Registered,
+        permission: .Publish,
+        capability_ready: true,
+        human_approved: false,
+        idempotency_key_present: true,
+    }
+    may_queue(safe)
+        && !may_queue(unsafe_publish)
+        && can_transition(.Queued, .Running)
+        && can_transition(.Running, .Succeeded)
+        && !can_transition(.Succeeded, .Running)
+}
