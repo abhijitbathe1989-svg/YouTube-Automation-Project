@@ -30,3 +30,27 @@ test "final review and publish approvals are separate" {
 test "manual upload ready is terminal in this MVP" {
     assert advance(.ReadyForManualUpload, .Approved) == .None
 }
+
+test "manual and assisted modes never execute actions autonomously" {
+    assert autopilot_decision(.Manual, .Research) == .HumanApprovalRequired
+    assert autopilot_decision(.Manual, .PublishVideo) == .HumanApprovalRequired
+    assert autopilot_decision(.Assisted, .DraftScript) == .HumanApprovalRequired
+    assert autopilot_decision(.Assisted, .RenderVideo) == .HumanApprovalRequired
+}
+
+test "supervised mode automates safe production work only" {
+    assert autopilot_decision(.Supervised, .Research) == .MayRunAutomatically
+    assert autopilot_decision(.Supervised, .GenerateMedia) == .MayRunAutomatically
+    assert autopilot_decision(.Supervised, .RunQualityChecks) == .MayRunAutomatically
+    assert autopilot_decision(.Supervised, .PublishVideo) == .HumanApprovalRequired
+}
+
+test "autonomous and continuous modes retain critical approval gates" {
+    assert autopilot_decision(.Autonomous, .RenderVideo) == .MayRunAutomatically
+    assert autopilot_decision(.Continuous, .ReadAnalytics) == .MayRunAutomatically
+    assert autopilot_decision(.Autonomous, .PublishVideo) == .HumanApprovalRequired
+    assert autopilot_decision(.Continuous, .SpendOverLimit) == .HumanApprovalRequired
+    assert autopilot_decision(.Autonomous, .DeleteContent) == .HumanApprovalRequired
+    assert autopilot_decision(.Continuous, .ChangeCredentials) == .HumanApprovalRequired
+    assert autopilot_decision(.Autonomous, .ChangeChannelSettings) == .HumanApprovalRequired
+}
