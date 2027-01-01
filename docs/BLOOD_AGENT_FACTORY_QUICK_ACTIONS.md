@@ -13,6 +13,7 @@ This document defines the first dashboard increment. It does not claim that an a
 | Shortcut | Intent | Required capability | Safe initial behavior |
 |---|---|---|---|
 | Create Agent | Define and register an agent from a validated template | Agent registry and schema validator | Open a validated agent-definition form; do not execute code |
+| Create All Agents | Create the complete first-party department agent catalogue in one batch | Bulk agent registry validator and persistence adapter | Create all 11 department agent definitions as drafts; reject the whole batch if any ID conflicts; do not execute agents |
 | Run Agent | Execute a selected registered agent | Agent runtime and execution adapter | Show unavailable until runtime health and permissions pass |
 | Orchestrate | Run a multi-agent workflow | Workflow orchestrator and dependency resolver | Preview the dependency graph; execution requires a separate confirmation |
 | Create Workflow | Compose a reusable workflow from registered capabilities | Workflow schema and validator | Save a draft workflow definition only |
