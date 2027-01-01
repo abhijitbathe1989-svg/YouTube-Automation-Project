@@ -1,0 +1,48 @@
+namespace blood.std_tests;
+
+priv fn zero_padded_u64(value: u64, width: u64) -> str {
+    let s: str = ""
+    s.push_u64_pad_start(value, width, std.text.Char(48))
+    s
+}
+
+test "an integer pads to a width" {
+    assert zero_padded_u64(7, 3) == "007"
+}
+
+test "zero pads to the full width" {
+    assert zero_padded_u64(0, 3) == "000"
+}
+
+test "digits equal to the width pad nothing" {
+    assert zero_padded_u64(123456789, 9) == "123456789"
+}
+
+test "digits wider than the width neither pad nor truncate" {
+    assert zero_padded_u64(123456789, 3) == "123456789"
+}
+
+test "width 0 appends the digits alone" {
+    assert zero_padded_u64(7, 0) == "7"
+}
+
+test "u64 max at width 25 pads five" {
+    assert zero_padded_u64(18446744073709551615, 25) == "0000018446744073709551615"
+}
+
+test "a wide fill pads scalars, not bytes" {
+    let s: str = ""
+    s.push_u64_pad_start(7, 3, std.text.Char(8226))
+    assert s.len == 7 && s.char_count() == 3
+    let want: str = ""
+    want.push_char(std.text.Char(8226))
+    want.push_char(std.text.Char(8226))
+    want.push("7")
+    assert s == want
+}
+
+test "a multi-chunk float still prints its exact digits" {
+    let s: str = ""
+    s.push_f64_shortest(9007199254740992.0)
+    assert s == "9007199254740992.0"
+}

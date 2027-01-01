@@ -1,0 +1,539 @@
+/// Tests for `std.text_ops`: `push_hex_u64` capacity preservation and empty/non-empty appends.
+namespace std.text_ops_tests;
+
+test "push_hex_u64 preserves pre-reserved heap capacity across empty and cleared buffers" {
+    let buf: str = std.text.with_capacity(64u64)
+    let cap_before: u64 = std.rt.str_cap(mut buf)
+    assert cap_before >= 64u64
+    let allocs_before: u64 = std.perf.heap_allocs()
+    buf.push_hex_u64(0x0123_4567_89ab_cdefu64, 16u64)
+    assert buf == "0123456789abcdef" && std.rt.str_cap(mut buf) == cap_before
+    std.text.clear(mut buf)
+    buf.push_hex_u64(0x1fu64, 4u64)
+    assert buf == "001f" && std.rt.str_cap(mut buf) == cap_before
+    std.text.clear(mut buf)
+    buf.push_hex_u64(0x1fu64, 20u64)
+    assert buf == "0000000000000000001f" && std.rt.str_cap(mut buf) == cap_before
+    std.text.clear(mut buf)
+    buf.push("0x")
+    buf.push_hex_u64(0xabcu64, 0u64)
+    assert buf == "0xabc" && std.rt.str_cap(mut buf) == cap_before
+    assert std.perf.heap_allocs() == allocs_before
+
+    // Empty inline/static destinations still avoid heap allocations for <= 16 digits.
+    let empty16: str = ""
+    let empty4: str = ""
+    let h0: u64 = std.perf.heap_allocs()
+    empty16.push_hex_u64(0xfedc_ba98_7654_3210u64, 16u64)
+    empty4.push_hex_u64(0x7u64, 4u64)
+    assert empty16 == "fedcba9876543210" && empty4 == "0007" && std.perf.heap_allocs() == h0
+}
+
+priv fn ops_raw_utf8(bytes: [u8]) -> str = @intrinsic("str_from_utf8_unchecked");
+
+priv fn ops_raw_vec(bs: Vec<u8>) -> str {
+    ops_raw_utf8(bs.view_of())
+}
+
+test "trim_matches handles invalid UTF-8 without trapping or matching partial scalar bytes" {
+    // Runs on the native lane: str_from_utf8_unchecked intentionally constructs raw non-UTF-8 bytes
+    // which the BIR VM rejects at construction time (same idiom as std/unicode_tests.blood).
+    let _ = std.text.with_capacity(0u64)
+    // Stray leading continuation byte (0x82 is middle byte of '€').
+    let mid_euro: str = ops_raw_vec([0x82u8, 0x61u8, 0x82u8])
+    let trimmed_mid: str = mid_euro.trim_matches("€")
+    assert trimmed_mid.len == 3u64 && trimmed_mid.byte(0) == 0x82u8 && trimmed_mid.byte(2) == 0x82u8
+
+    // Truncated 2-byte prefix of '€' must not match full '€'.
+    let trunc_euro: str = ops_raw_vec([0xe2u8, 0x82u8, 0x61u8, 0xe2u8, 0x82u8])
+    assert trunc_euro.trim_matches("€").len == 5u64
+
+    // Valid 'é' followed by stray continuation must not panic when backward scan crosses lo.
+    let e_cont: str = ops_raw_vec([0xc3u8, 0xa9u8, 0x80u8])
+    let te: str = e_cont.trim_matches("é")
+    assert te.len == 1u64 && te.byte(0) == 0x80u8
+
+    // Truncated sequence before valid 'é' does not desync or trap.
+    let desync: str = ops_raw_vec([0xe2u8, 0x82u8, 0xc3u8, 0xa9u8])
+    let td: str = desync.trim_matches("é")
+    assert td.len == 2u64 && td.byte(0) == 0xe2u8 && td.byte(1) == 0x82u8
+
+    // Valid multibyte trimming still strips both ends cleanly.
+    assert "€éaé€".trim_matches("€é") == "a"
+    assert "".trim_matches("€") == ""
+    assert "€".trim_matches("") == "€"
+}
+
+test "push_row pads boundaries across 64-byte chunks, multibyte scalars, and missing widths" {
+    let r: str = ""
+    r.push_row(["é", "b"], [63u64])
+    assert r.len == 2u64 + 64u64 + 1u64 + 1u64
+    let r2: str = ""
+    r2.push_row(["abcd", "x", "z"], [2u64])
+    assert r2 == "abcd  x  z\n"
+    let r3: str = ""
+    r3.push_row(["a", "b"], [65u64])
+    assert r3.len == 1u64 + 66u64 + 1u64 + 1u64
+}
+
+test "split, splitn, replace, and lines handle empty and overlapping pathological inputs" {
+    assert "aaa".replace("aa", "b") == "ba"
+    assert "aaa".replace("", "x") == "aaa"
+    assert "".replace("a", "b") == ""
+    assert "abab".replace("ab", "") == ""
+    assert "a".repeat(0u64) == ""
+    assert "".repeat(1000u64) == ""
+    let s0: Vec<str> = "a,b,c".splitn(",", 0u64)
+    assert s0.len() == 0u64
+    let s1: Vec<str> = "a,b,c".splitn(",", 1u64)
+    assert s1.len() == 1u64 && s1[0] == "a,b,c"
+    let se: Vec<str> = "a,,b,".split(",")
+    assert se.len() == 4u64 && se[0] == "a" && se[1] == "" && se[2] == "b" && se[3] == ""
+    let sempty: Vec<str> = "".split("")
+    assert sempty.len() == 1u64 && sempty[0] == ""
+    let ls: Vec<str> = "a\r\nb\r\nc\r".lines()
+    assert ls.len() == 3u64 && ls[0] == "a" && ls[1] == "b" && ls[2] == "c"
+    assert "".lines().len() == 0u64
+}
+
+test "push_hex_u64_upper, fmt_hex_u64, and fmt_hex_u64_upper cover edges with zero temp allocs" {
+    let buf: str = std.text.with_capacity(64u64)
+    let cap_before: u64 = std.rt.str_cap(mut buf)
+    let a0: u64 = std.perf.heap_allocs()
+    buf.push_hex_u64_upper(0u64, 0u64)
+    assert buf == "0"
+    std.text.clear(mut buf)
+    buf.push_hex_u64_upper(0u64, 4u64)
+    assert buf == "0000"
+    std.text.clear(mut buf)
+    buf.push_hex_u64_upper(0x0123_4567_89ab_cdefu64, 16u64)
+    assert buf == "0123456789ABCDEF"
+    std.text.clear(mut buf)
+    buf.push_hex_u64_upper(std.u64.MAX, 0u64)
+    assert buf == "FFFFFFFFFFFFFFFF"
+    std.text.clear(mut buf)
+    buf.push_hex_u64_upper(0x1fu64, 20u64)
+    assert buf == "0000000000000000001F"
+    std.text.clear(mut buf)
+    buf.push("0x")
+    buf.push_hex_u64_upper(0xabcu64, 2u64)
+    assert buf == "0xABC" && std.rt.str_cap(mut buf) == cap_before
+    assert std.perf.heap_allocs() == a0
+
+    let h0: u64 = std.perf.heap_allocs()
+    let e_lo: str = std.text.fmt_hex_u64(31u64, 4u64)
+    let e_hi: str = std.text.fmt_hex_u64_upper(31u64, 4u64)
+    let z_lo: str = std.text.fmt_hex_u64(0u64, 0u64)
+    let z_hi: str = std.text.fmt_hex_u64_upper(0u64, 0u64)
+    let m_lo: str = std.text.fmt_hex_u64(std.u64.MAX, 0u64)
+    let m_hi: str = std.text.fmt_hex_u64_upper(std.u64.MAX, 0u64)
+    let m_all: str = std.text.fmt_hex_u64_upper(0xfedc_ba98_7654_3210u64, 0u64)
+    assert e_lo == "001f" && e_hi == "001F" && z_lo == "0" && z_hi == "0"
+    assert m_lo == "ffffffffffffffff" && m_hi == "FFFFFFFFFFFFFFFF"
+    assert m_all == "FEDCBA9876543210" && std.perf.heap_allocs() == h0
+    assert std.text.fmt_hex_u64(1u64, 20u64) == "00000000000000000001"
+    assert std.text.fmt_hex_u64_upper(0xabcu64, 20u64) == "00000000000000000ABC"
+}
+
+test "push_row traps integer_overflow before padding when column width plus 2 overflows" {
+    provide { std.test.TrapChild } {
+        std.test.expect_trap_msg("integer_overflow", || -> () {
+            let out: str = ""
+            out.push_row(["", "b"], [std.u64.MAX])
+        })
+        std.test.expect_trap_msg("integer_overflow", || -> () {
+            let out: str = ""
+            out.push_row(["", "b"], [std.u64.MAX - 1u64])
+        })
+        std.test.expect_trap_msg("integer_overflow", || -> () {
+            let out: str = ""
+            out.push_row(["a", "b"], [std.u64.MAX])
+        })
+    }
+}
+
+test "text.lines_views and split_views 64-byte SIMD boundaries, seam CRLF, and comma sep" {
+    // Exact 64-byte input: 62*'a' + "\r\n" (\r at 62, \n at 63).
+    let b64 = std.bytes.Bytes.with_capacity(64u64)
+    for _ in 0u64..62u64 { b64.push_byte('a') }
+    b64.push_str("\r\n")
+    let s64: str = b64.to_str_ascii() ?? ""
+    assert s64.len == 64u64
+    let lv64 = std.text.lines_views(s64)
+    assert lv64.len() == 1u64 && lv64[0].len == 62u64
+    let sv64 = std.text.split_views(s64, "\n")
+    assert sv64.len() == 2u64 && sv64[0].len == 63u64 && sv64[1].len == 0u64
+
+    // Exact 65-byte input: 63*'a' + "\r\n" (\r at 63 inside SIMD chunk, \n at 64 in scalar tail).
+    let b65 = std.bytes.Bytes.with_capacity(65u64)
+    for _ in 0u64..63u64 { b65.push_byte('a') }
+    b65.push_str("\r\n")
+    let s65: str = b65.to_str_ascii() ?? ""
+    assert s65.len == 65u64
+    let lv65 = std.text.lines_views(s65)
+    assert lv65.len() == 1u64 && lv65[0].len == 63u64
+    let sv65 = std.text.split_views(s65, "\n")
+    assert sv65.len() == 2u64 && sv65[0].len == 64u64 && sv65[1].len == 0u64
+
+    // 139-byte input (>= 128, two full SIMD chunks) with CRLF straddling the 64-byte seam (\r at 63, \n at 64)
+    // plus an empty CRLF line and a lone CR at EOF.
+    let b140 = std.bytes.Bytes.with_capacity(139u64)
+    for _ in 0u64..63u64 { b140.push_byte('b') }
+    b140.push_str("\r\n\r\n")
+    for _ in 0u64..70u64 { b140.push_byte('c') }
+    b140.push_str("z\r")
+    let s140: str = b140.to_str_ascii() ?? ""
+    assert s140.len == 139u64
+    let lv140 = std.text.lines_views(s140)
+    assert lv140.len() == 3u64 && lv140[0].len == 63u64 && lv140[1].len == 0u64 && lv140[2].len == 71u64
+
+    // Single-byte non-newline separator (',') across >= 128 bytes with hits at 0, 63, 64, and tail.
+    let bcsv = std.bytes.Bytes.with_capacity(140u64)
+    bcsv.push_byte(',')
+    for _ in 0u64..62u64 { bcsv.push_byte('k') }
+    bcsv.push_str(",,")
+    for _ in 0u64..70u64 { bcsv.push_byte('v') }
+    bcsv.push_str(",end")
+    let scsv: str = bcsv.to_str_ascii() ?? ""
+    let svcsv = std.text.split_views(scsv, ",")
+    assert svcsv.len() == 5u64 && svcsv[0].len == 0u64 && svcsv[1].len == 62u64 && svcsv[2].len == 0u64 && svcsv[3].len == 70u64 && svcsv[4] == "end"
+
+    // Empty, CR-only, consecutive LF, and consecutive separator edges.
+    assert std.text.split_views("", ",").len() == 1u64
+    assert std.text.split_views(",,", ",").len() == 3u64
+    assert std.text.lines_views("").len() == 0u64
+    assert std.text.lines_views("\r").len() == 1u64 && std.text.lines_views("\r")[0].len == 0u64
+    assert std.text.lines_views("\n\n").len() == 2u64
+
+    // >= 256-byte line with no newline and with trailing CRLF (exercises count_byte pre-reserve & non-rescan tail).
+    let b300 = std.bytes.Bytes.with_capacity(302u64)
+    for _ in 0u64..300u64 { b300.push_byte('x') }
+    let s300: str = b300.to_str_ascii() ?? ""
+    assert std.text.lines_views(s300).len() == 1u64 && std.text.lines_views(s300)[0].len == 300u64
+    assert std.text.split_views(s300, ",").len() == 1u64
+    b300.push_str("\r\n")
+    let s302: str = b300.to_str_ascii() ?? ""
+    assert std.text.lines_views(s302).len() == 1u64 && std.text.lines_views(s302)[0].len == 300u64
+
+    // Multi-byte UTF-8 line spanning > 64 bytes.
+    let u = "東京-日本語-0123456789-東京-日本語-0123456789-東京-日本語-0123456789\r\n東京\n"
+    let lvu = std.text.lines_views(u)
+    assert lvu.len() == 2u64 && lvu[1] == "東京"
+}
+
+priv fn expected_str_cap(n: u64) -> u64 {
+    let v: Vec<str> = Vec.with_capacity<str>(n)
+    v.cap()
+}
+
+priv fn grown_str_cap(spare: u64, total: u64) -> u64 {
+    let v: Vec<str> = Vec.with_capacity<str>(8u64)
+    for _ in 0u64..8u64 { v.push("") }
+    if spare > 0u64 { v.reserve(spare) }
+    for _ in 8u64..total { v.push("") }
+    v.cap()
+}
+
+priv fn assert_splitn_matches(s: str, sep: str, n: u64) needs { std.test.Asserts } {
+    let got: Vec<str> = s.splitn(sep, n)
+    if n == 0u64 {
+        assert got.len() == 0u64
+        return
+    }
+    let full: Vec<str> = s.split(sep)
+    if full.len() <= n {
+        assert got == full
+        return
+    }
+    assert got.len() == n
+    let head: u64 = n - 1u64
+    for i in 0u64..head {
+        assert got[i] == full[i]
+    }
+    let tail: str = ""
+    for i in head..full.len() {
+        if i > head {
+            tail.push(sep)
+        }
+        tail.push(full[i])
+    }
+    assert got[head] == tail
+}
+
+test "splitn matches split and reserves single-byte tail once past 8 fields" {
+    let trailing8: str = "a,".repeat(8u64)
+
+    let tail255_miss: str = "a,".repeat(8u64)
+    tail255_miss.push("x".repeat(255u64))
+
+    let tail256_miss: str = "a,".repeat(8u64)
+    tail256_miss.push("x".repeat(256u64))
+
+    let tail255_dense: str = "a,".repeat(8u64)
+    tail255_dense.push("a,".repeat(127u64))
+    tail255_dense.push("a")
+
+    let tail256_dense: str = "a,".repeat(8u64)
+    tail256_dense.push("a,".repeat(128u64))
+
+    let trailing513: str = "a,".repeat(512u64)
+
+    let csv1025: str = "a,".repeat(1024u64)
+    csv1025.push("a")
+
+    let sparse11: str = "a,".repeat(8u64)
+    sparse11.push("x".repeat(4500u64))
+    sparse11.push(",")
+    sparse11.push("y".repeat(4500u64))
+    sparse11.push(",z")
+
+    let mb: str = "a::".repeat(20u64)
+    mb.push("end")
+
+    let utf8_csv: str = "é,東京,€,".repeat(40u64)
+    utf8_csv.push("😀")
+
+    let utf8_sep: str = "é・東京・€・".repeat(10u64)
+    utf8_sep.push("😀")
+
+    let limits: [u64; 10] = [0u64, 1u64, 2u64, 8u64, 9u64, 16u64, 17u64, 18u64, 1025u64, std.u64.MAX]
+    for i in 0u64..limits.len {
+        let n: u64 = limits[i]
+        assert_splitn_matches("", ",", n)
+        assert_splitn_matches(",", ",", n)
+        assert_splitn_matches("a,b,c,d", ",", n)
+        assert_splitn_matches(trailing8, ",", n)
+        assert_splitn_matches(tail255_miss, ",", n)
+        assert_splitn_matches(tail256_miss, ",", n)
+        assert_splitn_matches(tail255_dense, ",", n)
+        assert_splitn_matches(tail256_dense, ",", n)
+        assert_splitn_matches(trailing513, ",", n)
+        assert_splitn_matches(csv1025, ",", n)
+        assert_splitn_matches(sparse11, ",", n)
+        assert_splitn_matches(mb, "::", n)
+        assert_splitn_matches(utf8_csv, ",", n)
+        assert_splitn_matches(utf8_sep, "・", n)
+    }
+
+    let ib0: u64 = std.perf.heap_bytes()
+    let init8: Vec<str> = Vec.with_capacity<str>(8u64)
+    let init8_bytes: u64 = std.perf.heap_bytes() - ib0
+    assert init8.cap() == expected_str_cap(8u64)
+
+    let wb0: u64 = std.perf.heap_bytes()
+    let want: Vec<str> = csv1025.split(",")
+    let want_bytes: u64 = std.perf.heap_bytes() - wb0
+    assert want.len() == 1025u64
+
+    let full_limits: [u64; 2] = [1025u64, std.u64.MAX]
+    for i in 0u64..full_limits.len {
+        let a0: u64 = std.perf.heap_allocs()
+        let b0: u64 = std.perf.heap_bytes()
+        let got: Vec<str> = csv1025.splitn(",", full_limits[i])
+        let got_allocs: u64 = std.perf.heap_allocs() - a0
+        let got_bytes: u64 = std.perf.heap_bytes() - b0
+        assert got == want
+        assert got.cap() == want.cap()
+        assert got_allocs == 2u64
+        assert got_bytes == want_bytes + init8_bytes
+    }
+
+    let dense_big: str = "a,".repeat(4500u64)
+    dense_big.push("a")
+    let bound_limits: [u64; 3] = [16u64, 17u64, 20u64]
+    for i in 0u64..bound_limits.len {
+        let n: u64 = bound_limits[i]
+        let a0: u64 = std.perf.heap_allocs()
+        let got: Vec<str> = dense_big.splitn(",", n)
+        let got_allocs: u64 = std.perf.heap_allocs() - a0
+        assert got.len() == n
+        assert got.cap() == expected_str_cap(n)
+        assert got_allocs == 3u64
+        assert_splitn_matches(dense_big, ",", n)
+    }
+
+    let a256: u64 = std.perf.heap_allocs()
+    let got256: Vec<str> = tail256_dense.splitn(",", 200u64)
+    let allocs256: u64 = std.perf.heap_allocs() - a256
+    assert got256.len() == 137u64
+    assert got256.cap() == expected_str_cap(137u64)
+    assert allocs256 == 2u64
+    assert got256 == tail256_dense.split(",")
+
+    let got255: Vec<str> = tail255_dense.splitn(",", 200u64)
+    assert got255.len() == 136u64
+    assert got255 == tail255_dense.split(",")
+
+    let got_sp: Vec<str> = sparse11.splitn(",", 20u64)
+    assert got_sp.len() == 11u64
+    assert got_sp.cap() == expected_str_cap(16u64)
+    assert got_sp == sparse11.split(",")
+}
+
+test "splitn tail scan skips empty prefix, bails on sparse chunks, and tightens done limit" {
+    let ns: [u64; 2] = [200u64, 1_000_000u64]
+
+    let tail_lens: [u64; 5] = [255u64, 256u64, 4096u64, 4097u64, 12288u64]
+    for i in 0u64..tail_lens.len {
+        let tl: u64 = tail_lens[i]
+        let miss: str = "a,".repeat(8u64)
+        miss.push("x".repeat(tl))
+        let end_sep: str = "a,".repeat(8u64)
+        end_sep.push("x".repeat(tl - 1u64))
+        end_sep.push(",")
+        for j in 0u64..ns.len {
+            let n: u64 = ns[j]
+            let gm: Vec<str> = miss.splitn(",", n)
+            assert gm.len() == 9u64
+            assert gm[8].len == tl
+            assert gm.cap() == expected_str_cap(16u64)
+            assert_splitn_matches(miss, ",", n)
+
+            let ge: Vec<str> = end_sep.splitn(",", n)
+            assert ge.len() == 10u64
+            assert ge[8].len == tl - 1u64
+            assert ge[9] == ""
+            assert_splitn_matches(end_sep, ",", n)
+        }
+    }
+
+    let nine_4k: str = "a,".repeat(9u64)
+    nine_4k.push("x".repeat(4094u64))
+    let nine_12k: str = "a,".repeat(9u64)
+    nine_12k.push("x".repeat(12288u64))
+
+    let sparse_done: str = "a,".repeat(8u64)
+    sparse_done.push("p,q,")
+    sparse_done.push("x".repeat(4092u64))
+
+    let sparse_bail: str = "a,".repeat(8u64)
+    sparse_bail.push("p,q,")
+    sparse_bail.push("x".repeat(9000u64))
+
+    let sparse_bail_hit: str = "a,".repeat(8u64)
+    sparse_bail_hit.push("p,q,")
+    sparse_bail_hit.push("x".repeat(5000u64))
+    sparse_bail_hit.push(",tail")
+
+    let dense_gap_done: str = "a,".repeat(8u64)
+    dense_gap_done.push("b,".repeat(128u64))
+    dense_gap_done.push("x".repeat(3840u64))
+    dense_gap_done.push("y".repeat(4096u64))
+
+    let dense_gap: str = dense_gap_done.clone()
+    dense_gap.push("z".repeat(100u64))
+    dense_gap.push(",last")
+
+    let utf8_skip: str = "a,".repeat(8u64)
+    utf8_skip.push("東".repeat(1500u64))
+    utf8_skip.push(",é😀")
+
+    let utf8_skip_miss: str = "a,".repeat(8u64)
+    utf8_skip_miss.push("東".repeat(1500u64))
+
+    let utf8_skip_exact: str = "a,".repeat(8u64)
+    utf8_skip_exact.push("é".repeat(2048u64))
+
+    let offsets: [u64; 3] = [4096u64, 4097u64, 8192u64]
+    for i in 0u64..offsets.len {
+        let off: u64 = offsets[i]
+        let s: str = "a,".repeat(8u64)
+        s.push("x".repeat(off))
+        s.push(",end")
+        for j in 0u64..ns.len {
+            let n: u64 = ns[j]
+            let got: Vec<str> = s.splitn(",", n)
+            assert got.len() == 10u64
+            assert got[8].len == off
+            assert got[9] == "end"
+            assert_splitn_matches(s, ",", n)
+        }
+    }
+
+    for j in 0u64..ns.len {
+        let n: u64 = ns[j]
+        assert_splitn_matches(nine_4k, ",", n)
+        assert_splitn_matches(nine_12k, ",", n)
+        assert_splitn_matches(sparse_done, ",", n)
+        assert_splitn_matches(sparse_bail, ",", n)
+        assert_splitn_matches(sparse_bail_hit, ",", n)
+
+        let gd: Vec<str> = dense_gap_done.splitn(",", n)
+        assert gd.len() == 137u64
+        assert gd.cap() == expected_str_cap(137u64)
+        assert_splitn_matches(dense_gap_done, ",", n)
+
+        let gg: Vec<str> = dense_gap.splitn(",", n)
+        assert gg.len() == 138u64
+        assert gg[136].len == 8036u64
+        assert gg[137] == "last"
+        assert_splitn_matches(dense_gap, ",", n)
+
+        let gu: Vec<str> = utf8_skip.splitn(",", n)
+        assert gu.len() == 10u64
+        assert gu[8].len == 4500u64
+        assert gu[9] == "é😀"
+        assert_splitn_matches(utf8_skip, ",", n)
+        assert_splitn_matches(utf8_skip_miss, ",", n)
+        assert_splitn_matches(utf8_skip_exact, ",", n)
+    }
+
+    let exact_want: str = "a,".repeat(8u64)
+    exact_want.push("b,".repeat(8u64))
+    exact_want.push("x".repeat(300u64))
+    let gw: Vec<str> = exact_want.splitn(",", 17u64)
+    assert gw.len() == 17u64
+    assert gw.cap() == expected_str_cap(17u64)
+    assert_splitn_matches(exact_want, ",", 17u64)
+
+    let more_after_want: str = "a,".repeat(8u64)
+    more_after_want.push("b,".repeat(8u64))
+    more_after_want.push("x".repeat(4080u64))
+    more_after_want.push("c,d,e")
+    let gm_want: Vec<str> = more_after_want.splitn(",", 17u64)
+    assert gm_want.len() == 17u64
+    assert gm_want.cap() == expected_str_cap(17u64)
+    assert_splitn_matches(more_after_want, ",", 17u64)
+    assert_splitn_matches(more_after_want, ",", 100u64)
+}
+
+test "splitn tail scan enforces 128-hit chunk and 256-byte prefix gates" {
+    let dense_tail: str = "c,".repeat(200u64)
+
+    let bail127: str = "a,".repeat(8u64)
+    bail127.push("b,".repeat(127u64))
+    bail127.push("x".repeat(3842u64))
+    bail127.push(dense_tail)
+    let gb: Vec<str> = bail127.splitn(",", 1_000_000u64)
+    assert gb.len() == 336u64
+    assert gb.cap() == grown_str_cap(128u64, 336u64)
+    assert gb.cap() != expected_str_cap(336u64)
+    assert_splitn_matches(bail127, ",", 1_000_000u64)
+
+    let keep128: str = "a,".repeat(8u64)
+    keep128.push("b,".repeat(128u64))
+    keep128.push("x".repeat(3840u64))
+    keep128.push(dense_tail)
+    let gk: Vec<str> = keep128.splitn(",", 1_000_000u64)
+    assert gk.len() == 337u64
+    assert gk.cap() == expected_str_cap(337u64)
+    assert_splitn_matches(keep128, ",", 1_000_000u64)
+
+    let f31: str = "p".repeat(31u64)
+    f31.push(",")
+    let pfx256: str = f31.repeat(8u64)
+    pfx256.push(dense_tail)
+    let pfx257: str = "p"
+    pfx257.push(pfx256)
+
+    let gp256: Vec<str> = pfx256.splitn(",", 1_000_000u64)
+    assert gp256.len() == 209u64
+    assert gp256.cap() == expected_str_cap(209u64)
+    assert_splitn_matches(pfx256, ",", 1_000_000u64)
+
+    let gp257: Vec<str> = pfx257.splitn(",", 1_000_000u64)
+    assert gp257.len() == 209u64
+    assert gp257.cap() == grown_str_cap(0u64, 209u64)
+    assert gp257.cap() != expected_str_cap(209u64)
+    assert_splitn_matches(pfx257, ",", 1_000_000u64)
+}
