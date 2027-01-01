@@ -119,6 +119,14 @@ fn can_publish(gate: PublicationGate) -> bool {
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let request = ContentRequest {
+        niche: .AiTechnology,
+        format: .ShortVertical,
+        duration_seconds: 45,
+    }
+    let _request_probe = request_is_valid(request)
+    let _render_probe = can_start_rendering(.Approved, .Approved)
+    let _notebooklm_probe = studio.notebooklm.policy_probe()
     let _workflow_probe = advance(.Intake, .NoApproval)
     let _publication_probe = can_publish(.BothApprovalsMissing)
     std.sys.Stdio.write_out(std.bytes.of_str(
