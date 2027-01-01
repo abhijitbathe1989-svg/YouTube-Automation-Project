@@ -48,7 +48,7 @@ pub enum Department {
 }
 
 /// A minimal, provider-neutral content request.
-@derive(std.Eq, std.Show)
+@derive(Copy, std.Eq, std.Show)
 pub struct ContentRequest {
     niche: Niche,
     format: VideoFormat,
@@ -119,6 +119,9 @@ fn can_publish(gate: PublicationGate) -> bool {
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let request = ContentRequest { niche: .AiTechnology, format: .LongForm, duration_seconds: 600 }
+    let _request_probe = request_is_valid(request)
+    let _render_gate_probe = can_start_rendering(.Approved, .Approved)
     let _workflow_probe = advance(.Intake, .NoApproval)
     let _publication_probe = can_publish(.BothApprovalsMissing)
     std.sys.Stdio.write_out(std.bytes.of_str(
