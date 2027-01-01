@@ -11,7 +11,10 @@ test "scene requires narration visuals subtitles and sources" {
         source_reference_count: 1,
     }
     assert scene_is_valid(scene)
-    assert scene_assets_are_approved(scene_is_valid(scene), true)
+    assert scene_assets_are_approved(SceneAssetReadiness {
+        scene_valid: scene_is_valid(scene),
+        rights_approved: true,
+    })
 }
 
 test "scene without a visual or source is rejected" {
