@@ -35,7 +35,7 @@ fn test_research_report() -> studio.research.ResearchReport {
     studio.research.ResearchReport {
         report_id: "research-report-001",
         request_id: "research-request-001",
-        sources: [source_a, source_b],
+        sources: [source_a.clone(), source_b.clone()],
         claims: [claim],
         unresolved_gaps: [],
         status: .ReadyForFactCheck,
