@@ -1,0 +1,1328 @@
+/// Streaming 256 KiB line/code/comment/blank scanner using 32-byte SIMD (`std.simd.u8x32`)
+/// for long scans and lean 8-byte SWAR for short token runs. Detects NUL (`\x00`) binary bytes
+/// inline alongside `\n` and language delimiters, and defers split multi-byte delimiters at
+/// partial chunk boundaries so streaming counts match full-file counts byte-for-byte.
+namespace blood_loc
+
+pub const READ_CHUNK: u64 = 262144u64
+priv const MAX_RAW_HASHES: u64 = 65535u64
+
+/// Aggregated counters; invariant `lines == code + comments + blanks`.
+@derive(std.Eq, std.Show, Copy)
+pub struct Counts { pub files: u64, pub lines: u64, pub blanks: u64, pub comments: u64, pub code: u64, pub bytes: u64 }
+
+pub fn Counts.zero() -> Counts { Counts { files: 0u64, lines: 0u64, blanks: 0u64, comments: 0u64, code: 0u64, bytes: 0u64 } }
+
+@inline
+pub fn Counts.add(mut c: Counts, o: Counts) {
+    c.files = c.files + o.files; c.lines = c.lines + o.lines; c.blanks = c.blanks + o.blanks
+    c.comments = c.comments + o.comments; c.code = c.code + o.code; c.bytes = c.bytes + o.bytes
+}
+
+@derive(std.Eq, Copy) priv enum StrMode {
+    Double, DoublePlain, Single, SingleEsc, Backtick, TripleDouble, TripleSingle,
+    RawHash, RawTriple, CppRaw, LuaLong, NixIndent,
+}
+
+/// What the scanner is inside at the current byte. Exactly one variant holds, so a block
+/// comment and a string (or a line comment and a string) can never be open at the same time.
+/// `LineCommentEsc` and `LineCommentEscCr` record a trailing `\` or `\<CR>` at a chunk end inside
+/// an `F_LINE_SPLICE` line comment, so a following `<LF>` (or `<CR><LF>`) continues it;
+/// `StrEscaped` is a string whose last chunk byte was a backslash still to be consumed;
+/// `StrEscCr` is a string right after `\\<CR>`, so a following `<LF>` continues the string;
+/// `Regex` and `RegexEsc` track a JS/TS or Ruby regex literal (and whether it is inside `[...]`);
+/// `YamlSqClose` is a YAML single-quoted scalar whose last chunk byte was `'` (a following `'`
+/// stays inside the scalar as an escaped apostrophe, anything else closes it and is re-scanned);
+/// `CodeDollar` is `F_ANSI_SQ` shell code right after an odd unescaped `$` run bridged by `\<LF>`.
+@derive(Copy)
+priv enum Phase {
+    Code,
+    CodeDollar,
+    LineComment,
+    LineCommentEsc,
+    LineCommentEscCr,
+    Block { depth: u32 },
+    RubyDoc,
+    Str { mode: StrMode },
+    StrEscaped { mode: StrMode },
+    StrEscCr { mode: StrMode },
+    Regex { in_class: bool },
+    RegexEsc { in_class: bool },
+    YamlSqClose,
+}
+
+/// How much of the current line has counted so far. `Blank` is a line with only whitespace
+/// so far; `Code` wins over `Comment` when both appear on one line.
+@derive(Copy)
+priv enum LineKind { Start, Blank, Comment, Code }
+
+@derive(Copy)
+priv enum PrefixMatch { NoMatch, NeedMore, Matched }
+
+/// Mutually exclusive per-language scanner state (C++ raw delimiter, YAML flow depth, JS/TS, or
+/// Blood/Nix `${...}` interpolation stack: 35 bytes, align 1, 128 2-bit slots + 16-bit overflow).
+@derive(Copy)
+priv enum ScanAux {
+    None,
+    CppRaw { delim: [u8; 16], len: u8 },
+    Yaml { flow: [u8; 4] },
+    Js { r: JsRegex },
+    priv Blood { depth: u8, over: [u8; 2], stack: [u8; 32] },
+}
+
+@derive(Copy)
+priv struct ScanState {
+    phase: Phase,
+    raw_hashes: u32,
+    /// Trailing JS/TS identifier bytes carried across a partial chunk for `F_SQ_JS_KW`
+    /// (`0..=10` exact bytes; `11` means longer than `instanceof`). For `F_NIX_STR`, `ident_len`
+    /// holds the `NIX_TOK_*` state; for `F_RUBY_DOC`, `ident_len` holds `RB_*` (with `1..=6`
+    /// buffering a lowercase keyword candidate in `ident_buf`) to tell `/.../` from division.
+    ident_buf: [u8; 10],
+    ident_len: u8,
+    line: LineKind,
+    /// The byte before the next chunk (or `' '` at line/file start), for lookback at byte 0.
+    prev: u8,
+    /// Current tag or `<script>`/`<style>` raw-text state for `F_MARKUP`.
+    markup: MarkupState,
+    /// Current YAML node-start state for `F_QUOTE_YAML`.
+    yaml_node: YamlNode,
+    /// Per-language auxiliary state (37 bytes, align 1; total `ScanState` = 64B).
+    aux: ScanAux,
+}
+
+priv fn scan_state_init() -> ScanState {
+    ScanState {
+        phase: Phase.Code, raw_hashes: 0u32,
+        ident_buf: [0u8; 10], ident_len: 0u8,
+        line: LineKind.Start, prev: ' ',
+        markup: MarkupState.Text, yaml_node: YamlNode.LineStart,
+        aux: ScanAux.None,
+    }
+}
+
+@inline(always) priv fn is_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == 11u8 || b == 12u8 }
+@inline(always) priv fn is_ident(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+@inline(always) priv fn is_js_ident(b: u8) -> bool { is_ident(b) || b == '$' }
+
+@inline(always) priv fn is_sh_sep(b: u8) -> bool {
+    is_ws(b) || b == ';' || b == 38u8 || b == 124u8 || b == 40u8 || b == 41u8 || b == 60u8 || b == 62u8
+}
+@inline(always) priv fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// Compares `d[p..end]` byte-for-byte against `pat`, returning `NeedMore` only while the prefix
+/// still matches.
+@inline(always) @overflow(wrap)
+priv fn match_prefix(d: [u8], p: u64, end: u64, pat: [u8]) -> PrefixMatch
+    requires p <= end && end <= d.len() {
+    let avail = end - p
+    let cmp = if avail < pat.len() { avail } else { pat.len() }
+    for i in 0..cmp {
+        if d[p + i] != pat[i] { return .NoMatch }
+    }
+    if avail < pat.len() { .NeedMore } else { .Matched }
+}
+
+@inline(always) priv fn mark_comment(l: LineKind) -> LineKind { if l is LineKind.Code { l } else { LineKind.Comment } }
+@inline(always) priv fn has_flag(spec: LangSpec, bit: u32) -> bool { (spec.flags & bit) != 0u32 }
+@inline @overflow(wrap) priv fn has_non_ws(d: [u8], from: u64, to: u64) -> bool requires from <= to && to <= d.len {
+    let i: u64 = from
+    while i + 8u64 <= to {
+        if std.bytes.load_u64_le(d, i) != PAT_SP { break }
+        i = i + 8u64
+    }
+    while i < to { if !is_ws(d[i]) { return true }; i = i + 1u64 }
+    false
+}
+@inline @overflow(wrap) priv fn need_defer(partial: bool, hit: u64, start: u64, end: u64, need: u64) -> bool {
+    partial && hit + need > end && (hit > start || end - start < need)
+}
+
+@inline priv fn line_lead(s: LineStyle) -> u8 {
+    match s { LineStyle.None => 0u8, LineStyle.Slash => 47u8, LineStyle.Hash => 35u8, LineStyle.Dash => 45u8, LineStyle.Semi => 59u8, LineStyle.Percent => 37u8 }
+}
+@inline priv fn block_leads(b: BlockStyle) -> (u8, u8) {
+    match b { BlockStyle.None => (0u8, 0u8), BlockStyle.SlashStar => (47u8, 42u8), BlockStyle.Html => (60u8, 45u8), BlockStyle.BraceDash => (123u8, 45u8), BlockStyle.ParenStar => (40u8, 42u8), BlockStyle.Lua => (45u8, 93u8) }
+}
+@inline @overflow(wrap) priv fn at_line(d: [u8], i: u64, end: u64, s: LineStyle) -> bool {
+    match s {
+        LineStyle.None => false, LineStyle.Hash => d[i] == 35u8, LineStyle.Semi => d[i] == 59u8, LineStyle.Percent => d[i] == 37u8,
+        LineStyle.Slash => i + 1u64 < end && d[i] == 47u8 && d[i + 1u64] == 47u8,
+        LineStyle.Dash => i + 1u64 < end && d[i] == 45u8 && d[i + 1u64] == 45u8,
+    }
+}
+
+@inline @overflow(wrap) priv fn open_len(d: [u8], i: u64, end: u64, b: BlockStyle) -> u64 {
+    match b {
+        BlockStyle.None => 0u64,
+        BlockStyle.SlashStar => if i + 1u64 < end && d[i] == 47u8 && d[i + 1u64] == 42u8 { 2u64 } else { 0u64 },
+        BlockStyle.BraceDash => if i + 1u64 < end && d[i] == 123u8 && d[i + 1u64] == 45u8 { 2u64 } else { 0u64 },
+        BlockStyle.ParenStar => if i + 1u64 < end && d[i] == 40u8 && d[i + 1u64] == 42u8 { 2u64 } else { 0u64 },
+        BlockStyle.Html => if i + 3u64 < end && d[i] == 60u8 && d[i + 1u64] == 33u8 && d[i + 2u64] == 45u8 && d[i + 3u64] == 45u8 { 4u64 } else { 0u64 },
+        BlockStyle.Lua => 0u64,
+    }
+}
+@inline priv fn close_len(d: [u8], i: u64, end: u64, b: BlockStyle, eq: u32) -> u64 {
+    match b {
+        BlockStyle.None => 0u64,
+        BlockStyle.SlashStar => if i + 1u64 < end && d[i] == 42u8 && d[i + 1u64] == 47u8 { 2u64 } else { 0u64 },
+        BlockStyle.BraceDash => if i + 1u64 < end && d[i] == 45u8 && d[i + 1u64] == 125u8 { 2u64 } else { 0u64 },
+        BlockStyle.ParenStar => if i + 1u64 < end && d[i] == 42u8 && d[i + 1u64] == 41u8 { 2u64 } else { 0u64 },
+        BlockStyle.Lua => if lua_bracket_close(d, i, end, eq) { 2u64 + eq.to_u64() } else { 0u64 },
+        BlockStyle.Html => if i + 2u64 < end && d[i] == 45u8 && d[i + 1u64] == 45u8 && d[i + 2u64] == 62u8 { 3u64 } else { 0u64 },
+    }
+}
+
+@inline priv fn min_open_need(b: BlockStyle) -> u64 {
+    match b { BlockStyle.None => 1u64, BlockStyle.Html | BlockStyle.Lua => 4u64, _ => 2u64 }
+}
+@inline priv fn min_close_need(b: BlockStyle, eq: u32) -> u64 {
+    match b { BlockStyle.None => 1u64, BlockStyle.Html => 3u64, BlockStyle.Lua => 2u64 + eq.to_u64(), _ => 2u64 }
+}
+
+priv fn skip_char(d: [u8], i: u64, end: u64) -> u64 {
+    if i + 2u64 < end && d[i + 1u64] != 92u8 && d[i + 1u64] != 39u8 && d[i + 1u64] != 10u8 && d[i + 1u64] != 0u8 && d[i + 2u64] == 39u8 {
+        return i + 3u64
+    }
+    if i + 3u64 < end && d[i + 1u64] == 92u8 && d[i + 2u64] != 10u8 && d[i + 2u64] != 0u8 {
+        let lim: u64 = if i + 13u64 < end { i + 13u64 } else { end }
+        for k in (i + 3u64)..lim {
+            let b: u8 = d[k]
+            if b == '\'' { return k + 1u64 }
+            if b == '\n' || b == 0u8 || is_ws(b) { break }
+        }
+    } else if i + 2u64 < end && d[i + 1u64] >= 128u8 {
+        let lim: u64 = if i + 6u64 < end { i + 6u64 } else { end }
+        for k in (i + 2u64)..lim {
+            let b: u8 = d[k]
+            if b == '\'' { return k + 1u64 }
+            if b == '\n' || b == 0u8 { break }
+        }
+    }
+    i + 1u64
+}
+
+@inline(always) @overflow(wrap)
+priv fn byte_before(d: [u8], pos: u64, line_lo: u64, start: u64, prev: u8) -> u8 {
+    if pos > line_lo { d[pos - 1u64] } else if pos == start { prev } else { ' ' }
+}
+
+@inline @overflow(wrap)
+priv fn ident_before(d: [u8], pos: u64, line_lo: u64, start: u64, prev: u8) -> bool {
+    is_ident(byte_before(d, pos, line_lo, start, prev))
+}
+
+@derive(Copy)
+priv enum ChunkEnd { Partial, Eof }
+
+/// One chunk's fixed scanning context: its bounds, whether more bytes follow it, and the lead
+/// bytes of the comment delimiters `spec` implies.
+@derive(Copy)
+priv struct Lexer {
+    spec: LangSpec,
+    start: u64,
+    end: u64,
+    partial: bool,
+    /// First byte of a line comment (`0` when the language has none).
+    line_lead: u8,
+    /// First byte of a block comment's opener and of its closer (`0` when it has none).
+    open: u8,
+    close: u8,
+    /// First byte of any comment: the line lead, else the block opener (`0`: no comments).
+    lead: u8,
+    /// What else the code scanner stops at, chosen once per chunk.
+    stops: Stops,
+}
+
+/// The bytes the code scanner stops at besides `\0`, `\n` and the comment lead, fixed per chunk so
+/// each token search is one branch: both quotes (`Quotes`), plus `\` (`QuotesEsc`), a backtick
+/// (`Ticks`) or Lua's `[` (`Lua`); HTML/XML tags, CDATA, or text (`Markup`); a block opener
+/// unlike the lead with both quotes (`Opener`) or `"` and `\` (`OpenerDoubleEsc`); `"` alone
+/// (`Double`); or nothing more (`Lead`).
+@derive(Copy)
+priv enum Stops {
+    Quotes, QuotesEsc, Ticks, Lua, Markup, Nix, Opener, OpenerDoubleEsc, Double, Lead,
+}
+
+@inline priv fn Lexer.of(spec: LangSpec, start: u64, end: u64, mode: ChunkEnd) -> Lexer {
+    let line_lead: u8 = line_lead(spec.line)
+    let (open, close) = block_leads(spec.block)
+    let lead: u8 = if line_lead != 0u8 { line_lead } else { open }
+    let quotes: bool = has_flag(spec, F_SQ | F_CHAR)
+    let stops: Stops = if has_flag(spec, F_LUA_LONG) { Stops.Lua }
+        else if has_flag(spec, F_MARKUP) { Stops.Markup }
+        else if has_flag(spec, F_NIX_STR | F_RUBY_DOC) { .Nix }
+        else if open != 0u8 && open != lead { if quotes { Stops.Opener } else { Stops.OpenerDoubleEsc } }
+        else if has_flag(spec, F_BT) { Stops.Ticks }
+        else if quotes {
+            if has_flag(spec, F_CODE_ESC | F_ZIG_STR) { .QuotesEsc } else { .Quotes }
+        }
+        else if has_flag(spec, F_DQ) { Stops.Double }
+        else { Stops.Lead }
+    Lexer { spec, start, end, partial: mode is ChunkEnd.Partial, line_lead, open, close, lead, stops }
+}
+
+/// Whether the spec has no comment syntax at all, including column-zero Ruby `=begin`..`=end`.
+@inline(always) priv fn Lexer.is_plain(lx: Lexer) -> bool {
+    lx.lead == 0 && !has_flag(lx.spec, F_RUBY_DOC)
+}
+
+/// Whether a delimiter that starts at `at` and may still be incomplete at the chunk end waits for
+/// the next chunk: only when bytes before it can be consumed now, or the chunk is short.
+@inline @overflow(wrap) priv fn Lexer.defers_long(lx: Lexer, at: u64) -> bool {
+    lx.partial && (at > lx.start || lx.end - lx.start < MAX_RAW_HASHES + 4u64)
+}
+
+/// Where a partial chunk stops before `at` so a raw-string prefix stays whole: the prefix cut,
+/// unless that would consume nothing from a chunk longer than `slack` bytes.
+@inline @overflow(wrap) priv fn Lexer.cut_before(lx: Lexer, d: [u8], seg_lo: u64, at: u64, slack: u64) -> u64 {
+    let pc: u64 = partial_prefix_cut(d, seg_lo, at, lx.spec)
+    if pc > lx.start || lx.end - lx.start <= slack { pc } else { at }
+}
+
+/// Next byte the code scanner stops at: `\0`, `\n`, a comment lead, or a string opener.
+@inline priv fn Lexer.find_token(lx: Lexer, d: [u8], from: u64, markup: MarkupState) -> u64 requires from <= lx.end && lx.end <= d.len ensures |r| r >= from && r <= lx.end {
+    let end: u64 = lx.end
+    let c: u8 = lx.lead
+    match lx.stops {
+        Stops.Quotes => find_nn3(d, from, end, c, 34u8, 39u8),
+        Stops.QuotesEsc => find_nn4(d, from, end, c, 34u8, 39u8, 92u8),
+        Stops.Ticks => find_nn4(d, from, end, c, 34u8, 39u8, 96u8),
+        Stops.Lua => find_nn4(d, from, end, c, 34u8, 39u8, 91u8),
+        .Markup => if is_in_tag(markup) { find_nn3(d, from, end, '>', '"', '\'') }
+            else if is_in_cdata(markup) { find_nn1(d, from, end, ']') }
+            else if is_in_raw_comment(markup) { find_nn2(d, from, end, '-', '<') }
+            else { find_nn1(d, from, end, '<') },
+        .Nix => find_nix_token(d, from, end),
+        Stops.Opener => find_nn4(d, from, end, c, lx.open, 34u8, 39u8),
+        Stops.OpenerDoubleEsc => find_nn4(d, from, end, c, lx.open, 34u8, 92u8),
+        Stops.Double => find_nn2(d, from, end, c, 34u8),
+        Stops.Lead => find_nn1(d, from, end, c),
+    }
+}
+
+/// What one scanner step asks of the chunk loop. `Pass` is a check that found nothing to open at
+/// its byte, so the caller tries its next rule.
+@derive(Copy)
+priv enum Step { Go, Stop, Binary, Pass }
+
+/// The scanner's moving state within one chunk, kept in registers: the position, the current
+/// line's start and segment start, the lexical phase, and the chunk's line tallies.
+@derive(Copy)
+priv struct Cursor {
+    i: u64,
+    line_lo: u64,
+    seg_lo: u64,
+    phase: Phase,
+    raw_hashes: u32,
+    line: LineKind,
+    prev: u8,
+    markup: MarkupState,
+    yaml_node: YamlNode,
+    code: u64,
+    comments: u64,
+    blanks: u64,
+}
+
+/// Counts the current line by its kind; the next line starts empty.
+@inline(always) @overflow(wrap) priv fn Cursor.tally(mut k: Cursor) {
+    match k.line {
+        LineKind.Code => { k.code = k.code + 1u64 },
+        LineKind.Comment => { k.comments = k.comments + 1u64 },
+        _ => { k.blanks = k.blanks + 1u64 },
+    }
+    k.line = LineKind.Start
+}
+
+/// Counts the current line and starts the next one after the `\n` at `nl`.
+@inline(always) @overflow(wrap) priv fn cursor_newline(mut k: Cursor, nl: u64) {
+    k.tally()
+    k.prev = ' '
+    k.yaml_node = YamlNode.LineStart
+    k.i = nl + 1u64; k.line_lo = k.i; k.seg_lo = k.i
+}
+
+/// Ends a run whose line end `find_nl_or_nul` put at `nl`: counts the line at a `\n`, or leaves
+/// it running at the chunk end with the phase set to `open`.
+@inline @overflow(wrap)
+priv fn cursor_close_line(mut k: Cursor, d: [u8], end: u64, nl: u64, open: Phase) -> Step {
+    if nl >= end { k.phase = open; k.i = end; return Step.Go }
+    if d[nl] == 0u8 { return Step.Binary }
+    k.phase = Phase.Code
+    cursor_newline(mut k, nl)
+    Step.Go
+}
+
+/// Updates the 3-state splice tail (`0` none, `1` `\`, `2` `\<CR>`) across `d[from..to]`.
+@inline @overflow(wrap)
+priv fn splice_tail(d: [u8], from: u64, to: u64, prev: u8) -> u8
+    requires from <= to && to <= d.len() {
+    if to == from { return prev }
+    let last = d[to - 1]
+    if last == '\\' { return 1 }
+    if last == '\r' {
+        let after_bs = if to - from == 1 { prev == 1 } else { d[to - 2] == '\\' }
+        if after_bs { return 2 }
+    }
+    0
+}
+
+@inline priv fn splice_phase(tail: u8) -> Phase {
+    if tail == 1 { .LineCommentEsc } else if tail == 2 { .LineCommentEscCr } else { .LineComment }
+}
+
+/// Scans one physical line of an `F_LINE_SPLICE` line comment from `from`, staying in the comment
+/// across `\<LF>` and `\<CR><LF>` (ISO C phase 2: last byte only, ignoring `\` parity).
+@inline @overflow(wrap)
+priv fn Cursor.close_spliced_comment(
+    mut k: Cursor, d: [u8], from: u64, end: u64, prev: u8,
+) -> Step requires from <= end && end <= d.len() {
+    if k.line is .Start { k.line = .Blank }
+    let nl = find_nl_or_nul(d, from, end)
+    if (k.line is .Blank) && nl > from && has_non_ws(d, from, nl) { k.line = .Comment }
+    let tail = splice_tail(d, from, nl, prev)
+    if nl >= end { k.phase = splice_phase(tail); k.i = end; return .Go }
+    if d[nl] == 0 { return .Binary }
+    k.phase = if tail != 0 { .LineComment } else { .Code }
+    cursor_newline(mut k, nl)
+    .Go
+}
+
+/// Opens a block comment at `at`, where `d[at]` is the block opener's lead byte.
+@inline @overflow(wrap) priv fn Cursor.open_block(mut k: Cursor, d: [u8], lx: Lexer, at: u64) -> Step {
+    if need_defer(lx.partial, at, lx.start, lx.end, min_open_need(lx.spec.block)) { k.i = at; return Step.Stop }
+    let len: u64 = if lx.spec.block is BlockStyle.Lua {
+        if at + 2u64 < lx.end && d[at + 1u64] == 45u8 && d[at + 2u64] == 91u8 {
+            let (lk, leq) = lua_bracket_open(d, at + 2u64, lx.end)
+            if lk == 2u8 && lx.defers_long(at) { k.i = at; return Step.Stop }
+            if lk == 1u8 { k.raw_hashes = leq; 4u64 + leq.to_u64() } else { 0u64 }
+        } else { 0u64 }
+    } else {
+        open_len(d, at, lx.end, lx.spec.block)
+    }
+    if len == 0u64 { return Step.Pass }
+    k.phase = Phase.Block { depth: 1u32 }; k.line = mark_comment(k.line); k.i = at + len
+    Step.Go
+}
+
+/// Opens a line comment at `at`, where `d[at]` is the line comment's lead byte; `word_ok` says
+/// whether a shell `#` there starts a word.
+@inline @overflow(wrap) priv fn Cursor.open_line_comment(mut k: Cursor, d: [u8], lx: Lexer, at: u64, word_ok: bool) -> Step {
+    if (lx.spec.line is LineStyle.Slash || lx.spec.line is LineStyle.Dash) && need_defer(lx.partial, at, lx.start, lx.end, 2u64) {
+        k.i = at; return Step.Stop
+    }
+    if !(word_ok && at_line(d, at, lx.end, lx.spec.line)) { return Step.Pass }
+    k.line = mark_comment(k.line)
+    if has_flag(lx.spec, F_LINE_SPLICE) {
+        return k.close_spliced_comment(d, at + 1, lx.end, 0)
+    }
+    cursor_close_line(mut k, d, lx.end, find_nl_or_nul(d, at + 1u64, lx.end), Phase.LineComment)
+}
+
+/// Opens a `q`-quoted string at `hit`: the tripled form when the language has one and it is there.
+@inline @overflow(wrap) priv fn Cursor.open_quote(mut k: Cursor, d: [u8], lx: Lexer, hit: u64, q: u8, one: StrMode, three: StrMode) -> Step {
+    let triples: bool = has_flag(lx.spec, F_TRIPLE)
+    if triples && need_defer(lx.partial, hit, lx.start, lx.end, 3u64) { k.i = hit; return Step.Stop }
+    k.line = LineKind.Code
+    let t: bool = triples && hit + 2u64 < lx.end && d[hit + 1u64] == q && d[hit + 2u64] == q
+    k.phase = Phase.Str { mode: if t { three } else { one } }; k.i = hit + (if t { 3u64 } else { 1u64 })
+    Step.Go
+}
+
+/// Opens the string a `"` at `hit` starts: a raw form when its prefix is there, else a plain one.
+@inline @overflow(wrap)
+priv fn Cursor.open_double(mut k: Cursor, d: [u8], lx: Lexer, hit: u64, mut st: ScanState) -> Step {
+    // A copy, so the out-of-line prefix checks never take the cursor's address and the cursor
+    // stays in registers.
+    let prev: u8 = k.prev
+    if has_flag(lx.spec, F_RAW_H) {
+        let blood = has_flag(lx.spec, F_BLOOD_STR)
+        let kind: RawPrefix = if blood { .Blood } else { .Rust }
+        if raw_hash_before(d, k.seg_lo, k.line_lo, lx.start, prev, hit, kind) is .Some(nh) {
+            k.line = LineKind.Code; k.phase = Phase.Str { mode: StrMode.RawHash }; k.raw_hashes = nh; k.i = hit + 1u64
+            return Step.Go
+        }
+        if blood && is_blood_plain_prefix(d, k.seg_lo, k.line_lo, lx.start, prev, hit) {
+            k.line = .Code
+            k.phase = .Str { mode: .DoublePlain }
+            k.i = hit + 1
+            return .Go
+        }
+    }
+    if has_flag(lx.spec, F_SWIFT_RAW) {
+        let nh: u32 = swift_hash_before(d, k.seg_lo, hit)
+        if nh > 0u32 {
+            if need_defer(lx.partial, hit, lx.start, lx.end, 3u64) {
+                k.i = lx.cut_before(d, k.seg_lo, hit, MAX_RAW_HASHES + 4u64); return Step.Stop
+            }
+            k.line = LineKind.Code
+            let t: bool = hit + 2u64 < lx.end && d[hit + 1u64] == 34u8 && d[hit + 2u64] == 34u8
+            k.phase = Phase.Str { mode: if t { StrMode.RawTriple } else { StrMode.RawHash } }
+            k.raw_hashes = nh; k.i = hit + (if t { 3u64 } else { 1u64 })
+            return Step.Go
+        }
+    }
+    if has_flag(lx.spec, F_CPP_RAW) {
+        if hit > k.seg_lo && d[hit - 1u64] == 82u8 && need_defer(lx.partial, hit, lx.start, lx.end, 18u64) {
+            k.i = lx.cut_before(d, k.seg_lo, hit, 24u64); return Step.Stop
+        }
+        let next_p: u64 = try_open_cpp_raw(d, k.seg_lo, k.line_lo, lx.start, prev, hit, lx.end, mut st)
+        if next_p > 0u64 { k.line = LineKind.Code; k.phase = Phase.Str { mode: StrMode.CppRaw }; k.i = next_p; return Step.Go }
+    }
+    k.open_quote(d, lx, hit, 34u8, StrMode.Double, StrMode.TripleDouble)
+}
+
+/// Scans inside a block comment of nesting `depth`, up to its line end, closer or nested opener.
+@inline @overflow(wrap) priv fn Cursor.in_block(mut k: Cursor, d: [u8], lx: Lexer, depth: u32) -> Step {
+    if k.line is LineKind.Start { k.line = LineKind.Blank }
+    let nested: bool = has_flag(lx.spec, F_NEST)
+    let hit: u64 = if nested { find_nn2(d, k.i, lx.end, lx.open, lx.close) } else { find_nn1(d, k.i, lx.end, lx.close) }
+    if k.line is LineKind.Blank && has_non_ws(d, k.i, hit) { k.line = LineKind.Comment }
+    if hit >= lx.end { k.i = lx.end; return Step.Stop }
+    let hb: u8 = d[hit]
+    if hb == 0u8 { return Step.Binary }
+    if hb == 10u8 { cursor_newline(mut k, hit); return Step.Go }
+    if lx.partial {
+        let need_c: u64 = if hb == lx.close { min_close_need(lx.spec.block, k.raw_hashes) } else { 1u64 }
+        let need_o: u64 = if nested && hb == lx.open { min_open_need(lx.spec.block) } else { 1u64 }
+        if need_defer(true, hit, lx.start, lx.end, std.num.max(need_c, need_o)) { k.i = hit; return Step.Stop }
+    }
+    k.line = mark_comment(k.line)
+    let cl: u64 = close_len(d, hit, lx.end, lx.spec.block, k.raw_hashes)
+    if cl > 0u64 {
+        k.phase = if depth > 1u32 { Phase.Block { depth: depth - 1u32 } } else { Phase.Code }
+        k.i = hit + cl; k.seg_lo = k.i
+        return Step.Go
+    }
+    let ol: u64 = if nested { open_len(d, hit, lx.end, lx.spec.block) } else { 0u64 }
+    if ol > 0u64 {
+        k.phase = Phase.Block { depth: if depth < 4294967295u32 { depth + 1u32 } else { depth } }
+        k.i = hit + ol
+        return Step.Go
+    }
+    k.i = hit + 1u64
+    Step.Go
+}
+
+/// Consumes the byte after a backslash that ended the previous chunk inside a string.
+@inline @overflow(wrap) priv fn Cursor.after_escape(mut k: Cursor, d: [u8], mode: StrMode) -> Step {
+    if k.line is LineKind.Start { k.line = LineKind.Blank }
+    let eb: u8 = d[k.i]
+    if eb == 0u8 { return Step.Binary }
+    k.phase = if eb == 13 { .StrEscCr { mode } } else { .Str { mode } }
+    if eb == 10u8 { cursor_newline(mut k, k.i); return Step.Go }
+    k.line = LineKind.Code; k.i = k.i + 1u64
+    Step.Go
+}
+
+/// Consumes the byte after a backslash that ended the previous chunk inside a JS/TS regex literal.
+@inline @overflow(wrap) priv fn Cursor.after_regex_escape(mut k: Cursor, d: [u8], in_class: bool) -> Step {
+    if k.line is LineKind.Start { k.line = LineKind.Blank }
+    let eb: u8 = d[k.i]
+    if eb == 0u8 { return Step.Binary }
+    if eb == 10u8 { k.phase = Phase.Code; cursor_newline(mut k, k.i); return Step.Go }
+    k.phase = Phase.Regex { in_class }
+    k.line = LineKind.Code; k.i = k.i + 1u64
+    Step.Go
+}
+
+/// Scans inside a JS/TS regex literal (or its `[...]` character class when `in_class` is true) up
+/// to its line end, escape, class transition, or closing `/`. Unclosed literals end at `\n`.
+@inline @overflow(wrap) priv fn Cursor.in_regex(mut k: Cursor, d: [u8], lx: Lexer, in_class: bool) -> Step {
+    if k.line is LineKind.Start { k.line = LineKind.Blank }
+    let end: u64 = lx.end
+    let hit: u64 = if has_flag(lx.spec, F_RUBY_DOC) {
+        find_nn2(d, k.i, end, '/', '\\')
+    } else if in_class {
+        find_nn2(d, k.i, end, 93u8, 92u8)
+    } else {
+        find_nn3(d, k.i, end, 47u8, 91u8, 92u8)
+    }
+    if !(k.line is LineKind.Code) && has_non_ws(d, k.i, hit) { k.line = LineKind.Code }
+    if hit >= end { k.i = end; return Step.Stop }
+    let hb: u8 = d[hit]
+    if hb == 0u8 { return Step.Binary }
+    if hb == 10u8 { k.phase = Phase.Code; cursor_newline(mut k, hit); return Step.Go }
+    if hb == 92u8 {
+        k.line = LineKind.Code
+        if hit + 1u64 >= end { k.phase = Phase.RegexEsc { in_class }; k.i = end; return Step.Stop }
+        let nb: u8 = d[hit + 1u64]
+        if nb == 0u8 { return Step.Binary }
+        if nb == 10u8 {
+            k.phase = Phase.Code; cursor_newline(mut k, hit + 1u64)
+        } else {
+            k.i = hit + 2u64
+        }
+        return Step.Go
+    }
+    k.line = LineKind.Code
+    if in_class {
+        k.phase = Phase.Regex { in_class: false }
+        k.i = hit + 1u64
+    } else if hb == 91u8 {
+        k.phase = Phase.Regex { in_class: true }
+        k.i = hit + 1u64
+    } else {
+        k.phase = Phase.Code
+        k.i = hit + 1u64
+        k.seg_lo = k.i
+    }
+    Step.Go
+}
+
+/// Scans inside a `mode` string, up to its line end, escape or closing delimiter.
+@inline @overflow(wrap) priv fn Cursor.in_string(
+    mut k: Cursor, d: [u8], lx: Lexer, mode: StrMode, mut st: ScanState,
+) -> Step {
+    let (q, esc, triple, no_nl): (u8, bool, bool, bool) = match mode {
+        .Double | .DoublePlain =>
+            ('"', !has_flag(lx.spec, F_DQ_RAW), false, has_flag(lx.spec, F_STR_NO_NL)),
+        StrMode.Single => (39u8, !has_flag(lx.spec, F_SQ_RAW), false, has_flag(lx.spec, F_STR_NO_NL)),
+        .SingleEsc => ('\'', true, false, has_flag(lx.spec, F_STR_NO_NL)),
+        StrMode.Backtick => (96u8, !has_flag(lx.spec, F_BT_RAW), false, false),
+        .TripleDouble => ('"', !has_flag(lx.spec, F_DQ_RAW | F_TRIPLE_RAW), true, false),
+        StrMode.TripleSingle => (39u8, !has_flag(lx.spec, F_SQ_RAW), true, false),
+        StrMode.CppRaw => (41u8, false, false, false),
+        StrMode.LuaLong => (93u8, false, false, false),
+        _ => (34u8, false, false, false),
+    }
+    let tmpl = (mode is .Backtick) && has_flag(lx.spec, F_JS_REGEX)
+    let blood_interp = (mode is .Double | .TripleDouble) && has_flag(lx.spec, F_BLOOD_STR)
+    let nix_interp = (mode is .Double) && has_flag(lx.spec, F_NIX_STR)
+    let dollar = tmpl || blood_interp || nix_interp
+    let end: u64 = lx.end
+    while k.i < end {
+        if k.line is LineKind.Start { k.line = LineKind.Blank }
+        let hit = if !esc { find_nn1(d, k.i, end, q) }
+            else if dollar { find_nn3(d, k.i, end, q, '\\', '$') }
+            else { find_nn2(d, k.i, end, q, 92) }
+        if !(k.line is LineKind.Code) && has_non_ws(d, k.i, hit) { k.line = LineKind.Code }
+        if hit >= end { k.i = end; return Step.Stop }
+        let hb: u8 = d[hit]
+        if hb == 0u8 { return Step.Binary }
+        if hb == 10u8 {
+            cursor_newline(mut k, hit)
+            if no_nl { k.phase = Phase.Code; return Step.Go }
+            continue
+        }
+        if esc && hb == 92u8 {
+            k.line = LineKind.Code
+            if hit + 1u64 >= end { k.phase = Phase.StrEscaped { mode }; k.i = end; return Step.Stop }
+            let nb: u8 = d[hit + 1u64]
+            if nb == 0u8 { return Step.Binary }
+            if nb == 10 { cursor_newline(mut k, hit + 1) }
+            else if nb == 13 && no_nl && hit + 2 >= end {
+                k.phase = .StrEscCr { mode }
+                k.i = end
+                return .Stop
+            } else if nb == 13 && no_nl && d[hit + 2] == 10 { cursor_newline(mut k, hit + 2) }
+            else { k.i = hit + 2 }
+            continue
+        }
+        if dollar && hb == '$' {
+            if need_defer(lx.partial, hit, lx.start, end, 2) { k.i = hit; return .Stop }
+            k.line = .Code
+            if hit + 1 >= end { k.i = end; return .Stop }
+            let nb = d[hit + 1]
+            if nb == 0 { return .Binary }
+            if (blood_interp || nix_interp) && nb == '$' { k.i = hit + 2; continue }
+            if nb == '{' {
+                let pushed = if blood_interp || nix_interp {
+                    push_blood_hole(mut st, if triple { HOLE_TRIPLE } else { HOLE_DOUBLE })
+                } else {
+                    rx_push_template(mut st)
+                }
+                if pushed {
+                    k.phase = .Code
+                    k.i = hit + 2
+                    k.seg_lo = k.i
+                    return .Go
+                }
+            }
+            k.i = hit + (if nb == '{' { 2 } else { 1 })
+            continue
+        }
+        if triple {
+            if need_defer(lx.partial, hit, lx.start, end, 6u64) { k.i = hit; return Step.Stop }
+            k.line = LineKind.Code
+            if hit + 2u64 < end && d[hit + 1u64] == q && d[hit + 2u64] == q {
+                let run: u64 = 3u64
+                while run < 6u64 && hit + run < end && d[hit + run] == q { run = run + 1u64 }
+                k.phase = Phase.Code; k.i = hit + (if run == 4u64 || run == 5u64 { run } else { 3u64 }); k.seg_lo = k.i
+                return Step.Go
+            }
+            k.i = hit + 1u64; continue
+        }
+        if mode is StrMode.RawHash || mode is StrMode.RawTriple || mode is StrMode.CppRaw || mode is StrMode.LuaLong {
+            let r: u64 = try_close_special(d, hit, lx.start, end, lx.partial, mode, k.raw_hashes, st)
+            if r == 0u64 { k.i = hit; return Step.Stop }
+            k.line = LineKind.Code
+            if r >= 2u64 { k.phase = Phase.Code; k.i = hit + (r - 1u64); k.seg_lo = k.i; return Step.Go }
+            k.i = hit + 1u64; continue
+        }
+        k.line = LineKind.Code
+        if (mode is StrMode.Single) && has_flag(lx.spec, F_QUOTE_YAML) {
+            if hit + 1u64 < end && d[hit + 1u64] == 39u8 { k.i = hit + 2u64; continue }
+            if hit + 1u64 >= end && lx.partial { k.phase = Phase.YamlSqClose; k.i = end; return Step.Stop }
+        }
+        if has_flag(lx.spec, F_QUOTE_YAML) { k.yaml_node = YamlNode.Closed }
+        k.phase = Phase.Code; k.i = hit + 1u64; k.seg_lo = k.i
+        return Step.Go
+    }
+    Step.Stop
+}
+
+/// Scans inside a Blood `${...}` interpolation hole (Blood forbids comments inside holes, so only
+/// literals and `{`/`}` change state) until a string opens, a hole closes, or the chunk ends.
+@inline @overflow(wrap)
+priv fn Cursor.in_blood_hole(mut k: Cursor, d: [u8], lx: Lexer, mut st: ScanState) -> Step {
+    let end = lx.end
+    while k.i < end {
+        if k.line is .Start { k.line = .Blank }
+        let hit = find_nn4(d, k.i, end, '"', '\'', '{', '}')
+        if hit >= end {
+            let cut = if lx.partial {
+                lx.cut_before(d, k.seg_lo, end, MAX_RAW_HASHES + 4)
+            } else { end }
+            if !(k.line is .Code) && cut > k.i && has_non_ws(d, k.i, cut) { k.line = .Code }
+            k.i = cut
+            return .Stop
+        }
+        if !(k.line is .Code) && hit > k.i && has_non_ws(d, k.i, hit) { k.line = .Code }
+        let b = d[hit]
+        if b == 0 { return .Binary }
+        if b == '\n' { cursor_newline(mut k, hit); continue }
+        if b == '"' { return k.open_double(d, lx, hit, mut st) }
+        if b == '\'' {
+            if need_defer(lx.partial, hit, lx.start, end, 13) { k.i = hit; return .Stop }
+            k.line = .Code
+            k.i = skip_char(d, hit, end)
+            k.seg_lo = k.i
+            continue
+        }
+        k.line = .Code
+        k.i = hit + 1
+        k.seg_lo = k.i
+        if b == '{' {
+            let _ = push_blood_hole(mut st, HOLE_BRACE)
+        } else if pop_blood_hole(mut st) is .Some(mode) {
+            k.phase = .Str { mode }
+            return .Go
+        }
+    }
+    .Stop
+}
+
+/// Starts a line in code: skips leading whitespace, counts a blank line, and opens a comment that
+/// begins the line. `Pass` marks the line as code for `in_code` to scan from its first token.
+@inline @overflow(wrap) priv fn Cursor.line_start(mut k: Cursor, d: [u8], lx: Lexer) -> Step {
+    if has_flag(lx.spec, F_RUBY_DOC) && d[k.i] == '=' {
+        let tail: ChunkEnd = if lx.partial { .Partial } else { .Eof }
+        match match_ruby_doc_marker(d, k.i, lx.end, b"=begin", tail) {
+            .NeedMore => return .Stop,
+            .Matched => {
+                k.line = .Comment
+                k.phase = .RubyDoc
+                k.i += 6
+                return .Go
+            },
+            .NoMatch => {},
+        }
+    }
+    k.line = LineKind.Blank
+    let ws_start: u64 = k.i
+    k.i = skip_ws(d, k.i, lx.end)
+    if k.i > ws_start && (k.yaml_node is YamlNode.LineStart) { k.yaml_node = YamlNode.Ready }
+    if k.i >= lx.end { return Step.Stop }
+    let i: u64 = k.i
+    let b: u8 = d[i]
+    if b == '\n' { cursor_newline(mut k, i); return Step.Go }
+    if b == 0u8 { return Step.Binary }
+    if lx.is_plain() {
+        k.line = LineKind.Code
+        return cursor_close_line(mut k, d, lx.end, find_nl_or_nul(d, i + 1u64, lx.end), Phase.Code)
+    }
+    if b == lx.open && (k.markup is MarkupState.Text) {
+        let s: Step = k.open_block(d, lx, i)
+        if s is Step.Stop { k.line = LineKind.Start }
+        if !(s is Step.Pass) { return s }
+    }
+    if b == lx.line_lead {
+        let s: Step = k.open_line_comment(d, lx, i, true)
+        if s is Step.Stop { k.line = LineKind.Start }
+        if !(s is Step.Pass) { return s }
+    }
+    k.line = LineKind.Code; k.line_lo = i; k.seg_lo = i
+    Step.Pass
+}
+
+/// Resolves `d[k.i]` (`< lx.end`) right after an odd unescaped `$` run bridged by `\<LF>` in
+/// `F_ANSI_SQ` code: `'` opens `SingleEsc`, `$` cancels parity and `#` completes `$#` (both drop
+/// to `Code` and advance `seg_lo`), `\<LF>` stays in `CodeDollar`, any other `\x` escapes `x`,
+/// and anything else drops to `Code`.
+@inline @overflow(wrap)
+priv fn Cursor.in_code_dollar(mut k: Cursor, d: [u8], lx: Lexer) -> Step {
+    let b = d[k.i]
+    if b == 0 { return .Binary }
+    if b == '\'' {
+        k.line = .Code
+        k.phase = .Str { mode: .SingleEsc }
+        k.i += 1
+        return .Go
+    }
+    if b == '$' || b == '#' {
+        k.line = .Code
+        k.phase = .Code
+        k.i += 1
+        k.seg_lo = k.i
+        return .Go
+    }
+    if b == '\\' {
+        if need_defer(lx.partial, k.i, lx.start, lx.end, 2) { return .Stop }
+        k.line = .Code
+        if k.i + 1 >= lx.end {
+            k.phase = .Code
+            k.i = lx.end
+            return .Go
+        }
+        let nb = d[k.i + 1]
+        if nb == 0 { return .Binary }
+        if nb == '\n' {
+            cursor_newline(mut k, k.i + 1)
+            return .Go
+        }
+        k.phase = .Code
+        k.i += 2
+        k.seg_lo = k.i
+        return .Go
+    }
+    k.phase = .Code
+    .Go
+}
+
+/// Scans code after a line's first token, up to the next line end, comment or string.
+@inline @overflow(wrap) priv fn Cursor.in_code(mut k: Cursor, d: [u8], lx: Lexer, mut st: ScanState) -> Step {
+    let i: u64 = k.i
+    let end: u64 = lx.end
+    if lx.is_plain() {
+        let nl: u64 = find_nl_or_nul(d, i, end)
+        if !(k.line is LineKind.Code) && has_non_ws(d, i, nl) { k.line = LineKind.Code }
+        return cursor_close_line(mut k, d, end, nl, Phase.Code)
+    }
+    let hit: u64 = lx.find_token(d, i, k.markup)
+    if hit >= end {
+        let cut: u64 = if lx.partial { lx.cut_before(d, k.seg_lo, end, MAX_RAW_HASHES + 4u64) } else { end }
+        if !(k.line is LineKind.Code) && cut > i && has_non_ws(d, i, cut) { k.line = LineKind.Code }
+        k.i = cut
+        return Step.Stop
+    }
+    k.in_code_hit(d, lx, i, hit, mut st)
+}
+
+@inline @overflow(wrap)
+priv fn Cursor.in_code_hit(mut k: Cursor, d: [u8], lx: Lexer, i: u64, hit: u64, mut st: ScanState) -> Step {
+    let end: u64 = lx.end
+    if !(k.line is LineKind.Code) && hit > i && has_non_ws(d, i, hit) { k.line = LineKind.Code }
+    let b: u8 = d[hit]
+    if b == 0u8 { return Step.Binary }
+    let is_nix = has_flag(lx.spec, F_NIX_STR)
+    let is_ruby = has_flag(lx.spec, F_RUBY_DOC)
+    if is_nix {
+        st.ident_len = if is_nix_tok_byte(b) {
+            nix_ident_after(d, k.seg_lo, hit, st.ident_len)
+        } else {
+            NIX_TOK_NONE
+        }
+        k.seg_lo = hit
+    } else if is_ruby && b != '\n' {
+        ruby_tok_advance(d, k.seg_lo, hit, mut st)
+        k.seg_lo = hit
+    }
+    let is_yaml: bool = has_flag(lx.spec, F_QUOTE_YAML)
+    if b == '\n' {
+        cursor_newline(mut k, hit)
+        return Step.Go
+    }
+    if b == '\\' && has_flag(lx.spec, F_CODE_ESC) {
+        if need_defer(lx.partial, hit, lx.start, end, 2u64) {
+            k.i = if has_flag(lx.spec, F_ANSI_SQ) {
+                lx.cut_before(d, k.seg_lo, hit, 2)
+            } else {
+                hit
+            }
+            return Step.Stop
+        }
+        k.line = LineKind.Code
+        if hit + 1u64 >= end { k.i = end; return Step.Go }
+        let nb: u8 = d[hit + 1u64]
+        if nb == 0u8 { return Step.Binary }
+        if nb == 10u8 {
+            let carry = has_flag(lx.spec, F_ANSI_SQ) && is_ansi_c_sq(d, k.seg_lo, hit)
+            cursor_newline(mut k, hit + 1u64)
+            if carry { k.phase = .CodeDollar }
+            return Step.Go
+        }
+        if is_ruby && st.ident_len != RB_PCT_BODY { st.ident_len = RB_DENY }
+        k.i = hit + 2u64; k.seg_lo = k.i
+        return Step.Go
+    }
+    if b == '\\' && has_flag(lx.spec, F_ZIG_STR) {
+        if need_defer(lx.partial, hit, lx.start, end, 2) {
+            k.i = hit
+            return .Stop
+        }
+        k.line = .Code
+        if hit + 1 < end && d[hit + 1] == '\\' {
+            // Skip verbatim to LF/NUL with `k.line` kept `Code` (disjoint from `F_LINE_SPLICE`).
+            return cursor_close_line(mut k, d, end, find_nl_or_nul(d, hit + 2, end), .LineComment)
+        }
+        k.i = hit + 1
+        return .Go
+    }
+    if is_ruby && st.ident_len == RB_PCT_BODY {
+        k.line = .Code
+        ruby_tok_step(mut st, b)
+        k.i = hit + 1; k.seg_lo = k.i
+        return .Go
+    }
+    if b == '/' && is_ruby {
+        let s = if st.ident_len >= 1 && st.ident_len <= 6 {
+            ruby_finish_word(st)
+        } else {
+            st.ident_len
+        }
+        let open_re = if s == RB_ALLOW {
+            true
+        } else if s == RB_IDENT_WS {
+            if need_defer(lx.partial, hit, lx.start, end, 2) { k.i = hit; return .Stop }
+            hit + 1 < end && !is_ws(d[hit + 1]) && d[hit + 1] != '\n' && d[hit + 1] != '='
+        } else {
+            false
+        }
+        k.line = .Code
+        if open_re {
+            st.ident_len = RB_SIGIL
+            k.phase = .Regex { in_class: false }
+        } else {
+            ruby_tok_step(mut st, '/')
+        }
+        k.i = hit + 1
+        k.seg_lo = k.i
+        return .Go
+    }
+    if b == lx.open && (k.markup is MarkupState.Text) {
+        let s: Step = k.open_block(d, lx, hit)
+        if !(s is Step.Pass) {
+            if is_nix && (s is .Go) { st.ident_len = NIX_TOK_NONE }
+            return s
+        }
+    }
+    if has_flag(lx.spec, F_MARKUP) {
+        let s: Step = step_markup(mut k, d, lx, hit, b)
+        if !(s is Step.Pass) { return s }
+    }
+    if b == lx.line_lead {
+        let word_ok: bool = if has_flag(lx.spec, F_HASH_WORD) {
+            is_sh_sep(byte_before(d, hit, k.line_lo, lx.start, k.prev))
+        } else if is_yaml {
+            is_ws(byte_before(d, hit, k.line_lo, lx.start, k.prev))
+        } else {
+            true
+        }
+        let s: Step = k.open_line_comment(d, lx, hit, word_ok)
+        if !(s is Step.Pass) { return s }
+    }
+    if b == '[' && has_flag(lx.spec, F_LUA_LONG) {
+        let (lk, leq) = lua_bracket_open(d, hit, end)
+        if lk == 2u8 && lx.defers_long(hit) { k.i = hit; return Step.Stop }
+        k.line = LineKind.Code
+        if lk == 1u8 { k.phase = Phase.Str { mode: StrMode.LuaLong }; k.raw_hashes = leq; k.i = hit + 2u64 + leq.to_u64() }
+        else { k.i = hit + 1u64 }
+        return Step.Go
+    }
+    if b == '"' && has_flag(lx.spec, F_DQ) {
+        let ok: bool = if is_yaml {
+            is_yaml_ready(k.yaml_node)
+        } else if has_flag(lx.spec, F_MARKUP) {
+            is_in_tag(k.markup) && is_markup_quote_sep(byte_before(d, hit, k.line_lo, lx.start, k.prev))
+        } else {
+            true
+        }
+        if ok {
+            if is_ruby { st.ident_len = RB_DENY }
+            return k.open_double(d, lx, hit, mut st)
+        }
+        if is_yaml && !(k.yaml_node is YamlNode.Prop) { k.yaml_node = YamlNode.Plain }
+        k.line = LineKind.Code; k.i = hit + 1u64; return Step.Go
+    }
+    if b == '\'' && has_flag(lx.spec, F_SQ) {
+        let ok: bool = if is_yaml {
+            is_yaml_ready(k.yaml_node)
+        } else if has_flag(lx.spec, F_MARKUP) {
+            is_in_tag(k.markup) && is_markup_quote_sep(byte_before(d, hit, k.line_lo, lx.start, k.prev))
+        } else if has_flag(lx.spec, F_SQ_NO_IDENT) {
+            if has_flag(lx.spec, F_SQ_JS_KW) {
+                !is_js_ident(byte_before(d, hit, k.line_lo, lx.start, k.prev))
+                    || js_kw_before(d, hit, k.line_lo, lx.start, st)
+            } else {
+                !ident_before(d, hit, k.line_lo, lx.start, k.prev)
+            }
+        } else {
+            true
+        }
+        if ok {
+            if is_ruby { st.ident_len = RB_DENY }
+            let one: StrMode = if has_flag(lx.spec, F_ANSI_SQ) && is_ansi_c_sq(d, k.seg_lo, hit) {
+                .SingleEsc
+            } else {
+                .Single
+            }
+            return k.open_quote(d, lx, hit, 39u8, one, StrMode.TripleSingle)
+        }
+        if is_yaml && !(k.yaml_node is YamlNode.Prop) { k.yaml_node = YamlNode.Plain }
+        k.line = LineKind.Code; k.i = hit + 1u64; return Step.Go
+    }
+    if b == '\'' && is_nix {
+        let tok = st.ident_len
+        if tok != NIX_TOK_IDENT {
+            if need_defer(lx.partial, hit, lx.start, end, 2) {
+                st.ident_len = NIX_TOK_NONE
+                k.i = hit
+                return .Stop
+            }
+            if hit + 1 < end && d[hit + 1] == '\'' {
+                st.ident_len = NIX_TOK_NONE
+                k.line = .Code
+                k.phase = .Str { mode: .NixIndent }
+                k.i = hit + 2
+                k.seg_lo = k.i
+                return .Go
+            }
+        }
+        st.ident_len = nix_ident_step(tok, '\'')
+        k.line = .Code
+        k.i = hit + 1
+        k.seg_lo = k.i
+        return .Go
+    }
+    if (b == '{' || b == '}') && is_nix && has_blood_hole(st) {
+        k.line = .Code
+        k.i = hit + 1
+        k.seg_lo = k.i
+        if b == '{' {
+            let _ = push_blood_hole(mut st, HOLE_BRACE)
+        } else if pop_blood_hole(mut st) is .Some(mode) {
+            k.phase = .Str { mode }
+        }
+        return .Go
+    }
+    if b == '\'' && has_flag(lx.spec, F_CHAR) {
+        if need_defer(lx.partial, hit, lx.start, end, 13u64) { k.i = hit; return Step.Stop }
+        k.line = LineKind.Code; k.i = skip_char(d, hit, end); k.seg_lo = k.i
+        return Step.Go
+    }
+    k.line = LineKind.Code
+    if is_yaml && !(k.yaml_node is YamlNode.Prop) { k.yaml_node = YamlNode.Plain }
+    if b == 96u8 && has_flag(lx.spec, F_BT) { k.phase = Phase.Str { mode: StrMode.Backtick } }
+    k.i = hit + 1u64
+    if is_nix {
+        st.ident_len = nix_ident_step(st.ident_len, b)
+        k.seg_lo = k.i
+    } else if is_ruby {
+        ruby_tok_step(mut st, b)
+        k.seg_lo = k.i
+    }
+    Step.Go
+}
+
+/// Scans `d[start..end]` and returns the bytes consumed, or `None` when a NUL (`\x00`) byte marks
+/// the file binary. On `ChunkEnd.Partial`, stops before any split multi-byte delimiter.
+@overflow(wrap)
+priv fn scan_chunk(d: [u8], start: u64, end: u64, spec: LangSpec, mut st: ScanState, mut c: Counts, mode: ChunkEnd) -> Option<u64> requires start <= end && end <= d.len {
+    let lx: Lexer = Lexer.of(spec, start, end, mode)
+    let k: Cursor = Cursor {
+        i: start, line_lo: start, seg_lo: start,
+        phase: st.phase, raw_hashes: st.raw_hashes, line: st.line, prev: st.prev,
+        markup: st.markup, yaml_node: st.yaml_node,
+        code: 0u64, comments: 0u64, blanks: 0u64,
+    }
+    let is_js_re: bool = has_flag(spec, F_JS_REGEX)
+    let is_blood_str = has_flag(spec, F_BLOOD_STR)
+    let is_nix_str = has_flag(spec, F_NIX_STR)
+    let is_ruby = has_flag(spec, F_RUBY_DOC)
+    let is_plain = lx.is_plain()
+    let is_yaml_fast: bool = has_flag(spec, F_QUOTE_YAML)
+    let is_fast_code: bool = !is_plain && !is_yaml_fast && !is_js_re
+        && !is_nix_str && !is_ruby
+        && !(lx.stops is Stops.Markup) && !(lx.stops is Stops.Lua)
+    let is_markup_fast: bool = (lx.stops is Stops.Markup) && (spec.block is BlockStyle.Html)
+        && has_flag(spec, F_DQ) && has_flag(spec, F_SQ)
+        && has_flag(spec, F_DQ_RAW) && has_flag(spec, F_SQ_RAW)
+    let code_fast_end: u64 = if is_fast_code && lx.partial {
+        if has_flag(spec, F_RAW_H | F_SWIFT_RAW | F_CPP_RAW) {
+            partial_prefix_cut(d, start, end, spec)
+        } else if has_flag(spec, F_ANSI_SQ) && end > start && d[end - 1] == '$' {
+            // Keep a trailing `$` for `in_code` so `partial_prefix_cut` sees the exact `seg_lo`.
+            end - 1
+        } else {
+            end
+        }
+    } else {
+        end
+    }
+    let (vtok, ex_b): (simd<u8, 32>, u8) = if is_fast_code && start + 64u64 <= code_fast_end {
+        build_tok_lut(lx.stops, lx.lead, lx.open)
+    } else {
+        (std.simd.u8x32.splat(0u8), 0u8)
+    }
+    let blk_slash: bool = spec.block is BlockStyle.SlashStar
+    let blk_nest: bool = has_flag(spec, F_NEST)
+    let is_line_splice = has_flag(spec, F_LINE_SPLICE)
+    while k.i < end {
+        let phase: Phase = k.phase
+        let step: Step = if phase is Phase.Code {
+            if is_blood_str && has_blood_hole(st) {
+                k.in_blood_hole(d, lx, mut st)
+            } else if is_plain && k.i + 64 <= end {
+                scan_plain_fast(mut k, d, end)
+            } else {
+                let fs: Step = if is_fast_code && k.i + 64u64 <= code_fast_end {
+                    scan_code_fast(mut k, d, lx, code_fast_end, vtok, ex_b)
+                } else if is_js_re {
+                    scan_js_entry(mut k, d, lx, mut st)
+                } else if is_yaml_fast {
+                    scan_yaml_fast(mut k, d, lx, mut st)
+                } else if is_markup_fast && !is_in_cdata(k.markup)
+                    && !is_in_raw_comment(k.markup) {
+                    scan_markup_fast(mut k, d, lx)
+                } else {
+                    Step.Pass
+                }
+                if fs is Step.Pass && k.i < end {
+                    let s: Step = if k.line is LineKind.Start {
+                        if is_nix_str { st.ident_len = NIX_TOK_NONE }
+                        else if is_ruby { st.ident_len = RB_ALLOW }
+                        k.line_start(d, lx)
+                    } else { Step.Pass }
+                    if s is Step.Pass { k.in_code(d, lx, mut st) } else { s }
+                } else {
+                    fs
+                }
+            }
+        } else if phase is Phase.Str { mode: smode } {
+            if smode is .NixIndent {
+                in_nix_indent(mut k, d, lx, mut st)
+            } else {
+                k.in_string(d, lx, smode, mut st)
+            }
+        } else if phase is .RubyDoc {
+            in_ruby_doc(mut k, d, lx)
+        } else if phase is Phase.Block { depth } {
+            if blk_slash && k.i + 64u64 <= end {
+                let bs: Step = scan_block_fast(mut k, d, end, blk_nest, depth)
+                if bs is Step.Pass && k.i < end {
+                    match k.phase { Phase.Block { depth: nd } => k.in_block(d, lx, nd), _ => Step.Go }
+                } else { bs }
+            } else {
+                k.in_block(d, lx, depth)
+            }
+        } else if phase is Phase.Regex { in_class } {
+            k.in_regex(d, lx, in_class)
+        } else if phase is Phase.RegexEsc { in_class } {
+            k.after_regex_escape(d, in_class)
+        } else if phase is Phase.StrEscaped { mode: smode } {
+            k.after_escape(d, smode)
+        } else if phase is .StrEscCr { mode: smode } {
+            k.phase = .Str { mode: smode }
+            if d[k.i] == 10 { cursor_newline(mut k, k.i) }
+            .Go
+        } else if phase is Phase.YamlSqClose {
+            if d[k.i] == 39u8 {
+                k.phase = Phase.Str { mode: StrMode.Single }
+                k.line = LineKind.Code
+                k.i = k.i + 1u64
+            } else {
+                k.phase = Phase.Code
+                k.yaml_node = YamlNode.Closed
+                k.seg_lo = k.i
+            }
+            Step.Go
+        } else if phase is .CodeDollar {
+            k.in_code_dollar(d, lx)
+        } else if is_line_splice {
+            let prev: u8 = match phase {
+                .LineCommentEsc => 1,
+                .LineCommentEscCr => 2,
+                _ => 0,
+            }
+            k.close_spliced_comment(d, k.i, end, prev)
+        } else {
+            cursor_close_line(mut k, d, end, find_nl_or_nul(d, k.i, end), Phase.LineComment)
+        }
+        if step is Step.Binary { return Option.None }
+        if step is Step.Stop { break }
+    }
+    if lx.partial {
+        if has_flag(spec, F_SQ_JS_KW) {
+            if !(k.phase is Phase.Code) || (k.line is LineKind.Start) {
+                st.ident_len = 0u8
+            } else if k.i > start {
+                save_ident_tail(d, start, k.line_lo, k.i, mut st)
+            }
+        } else if is_nix_str {
+            if !(k.phase is .Code) || (k.line is .Start) {
+                st.ident_len = NIX_TOK_NONE
+            } else if k.i > k.seg_lo {
+                st.ident_len = nix_ident_after(d, k.seg_lo, k.i, st.ident_len)
+            }
+        } else if is_ruby && (k.phase is .Code) {
+            if k.line is .Start {
+                st.ident_len = RB_ALLOW
+            } else if k.i > k.seg_lo {
+                ruby_tok_advance(d, k.seg_lo, k.i, mut st)
+            }
+        }
+        if !(k.line is LineKind.Start) && k.i > start { k.prev = d[k.i - 1u64] }
+    } else {
+        st.ident_len = 0u8
+        if is_js_re || is_yaml_fast || is_blood_str || is_nix_str { st.aux = .None }
+        if !(k.line is LineKind.Start) { k.tally(); k.phase = Phase.Code; k.prev = ' ' }
+        k.markup = .Text
+        k.yaml_node = .LineStart
+    }
+    st.phase = k.phase; st.raw_hashes = k.raw_hashes; st.line = k.line; st.prev = k.prev
+    st.markup = k.markup; st.yaml_node = k.yaml_node
+    c.lines = c.lines + k.code + k.comments + k.blanks
+    c.code = c.code + k.code; c.comments = c.comments + k.comments; c.blanks = c.blanks + k.blanks
+    Option.Some(k.i)
+}
+@inline priv fn bom_len(d: [u8]) -> u64 {
+    if d.len >= 3u64 && d[0u64] == 0xefu8 && d[1u64] == 0xbbu8 && d[2u64] == 0xbfu8 { 3u64 } else { 0u64 }
+}
+
+/// Counts an in-memory slice; returns `None` when a NUL byte marks it binary.
+pub fn count_bytes(d: [u8], spec: LangSpec) -> Option<Counts> {
+    let c: Counts = Counts { files: 1u64, lines: 0u64, blanks: 0u64, comments: 0u64, code: 0u64, bytes: d.len }
+    let start: u64 = bom_len(d)
+    if start >= d.len { return Option.Some(c) }
+    let drop_js = has_flag(spec, F_JS_REGEX)
+        && !has_risky_js_slash(d, start, d.len())
+        && !has_js_template_expr(d, start, d.len())
+    let eff: LangSpec = if drop_js {
+        LangSpec { line: spec.line, block: spec.block, flags: spec.flags & (~F_JS_REGEX) }
+    } else {
+        spec
+    }
+    let st: ScanState = scan_state_init()
+    if scan_chunk(d, start, d.len, eff, mut st, mut c, ChunkEnd.Eof) is Option.None { return Option.None }
+    Option.Some(c)
+}
+
+priv fn step_stream_buf(mut buf: std.bytes.Bytes, spec: LangSpec, mut st: ScanState, mut c: Counts) -> bool {
+    let consumed: Option<u64> = {
+        let d: [u8] = buf.view_of()
+        let tail_lo: u64 = if d.len > 4096u64 { d.len - 4096u64 } else { 0u64 }
+        let nl: u64 = match std.bytes.rfind_byte(d[tail_lo..d.len], 10u8) { Option.Some { value } => tail_lo + value, Option.None => d.len }
+        if nl < d.len {
+            let saved: ScanState = st
+            match scan_chunk(d, 0u64, nl + 1u64, spec, mut st, mut c, ChunkEnd.Partial) {
+                Option.Some { value } => if value == 0u64 && nl + 1u64 < d.len {
+                    // Scanning only through the last LF stalled on lookahead while more bytes are
+                    // already buffered; restore state and scan the full buffer instead of stalling.
+                    st = saved
+                    scan_chunk(d, 0u64, d.len, spec, mut st, mut c, ChunkEnd.Partial)
+                } else {
+                    Option.Some { value }
+                },
+                Option.None => Option.None,
+            }
+        } else if d.len >= READ_CHUNK {
+            scan_chunk(d, 0u64, d.len, spec, mut st, mut c, ChunkEnd.Partial)
+        } else {
+            Option.Some(0u64)
+        }
+    }
+    let n: u64 = match consumed { Option.Some { value } => value, Option.None => return false }
+    if n > 0u64 { buf.consume(n) }
+    true
+}
+
+priv fn finish_stream_buf(buf: std.bytes.Bytes, spec: LangSpec, mut st: ScanState, mut c: Counts)
+    -> Option<Counts> {
+    if buf.len() > 0u64 || !(st.line is LineKind.Start) {
+        if scan_chunk(buf.view_of(), 0u64, buf.len(), spec, mut st, mut c, ChunkEnd.Eof) is .None { return .None }
+    }
+    Option.Some(c)
+}
+
+/// Streams lossless `OsPath` `path` through reusable `buf` (256 KiB); returns `None` for binary (`\x00`) files.
+pub fn count_file(path: std.path.OsPath, spec: LangSpec, mut buf: std.bytes.Bytes) -> Option<Counts> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(path, std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    buf.clear()
+    let first: u64 = std.sys.Fs.read_some(fd, mut buf)?
+    if first == 0u64 { return Option.Some { value: Counts { files: 1u64, lines: 0u64, blanks: 0u64, comments: 0u64, code: 0u64, bytes: 0u64 } } }
+    if first < READ_CHUNK && std.sys.Fs.read_some(fd, mut buf)? == 0u64 { return count_bytes(buf.view_of(), spec) }
+    let c: Counts = Counts { files: 1u64, lines: 0u64, blanks: 0u64, comments: 0u64, code: 0u64, bytes: buf.len() }
+    while buf.len() < 3u64 {
+        let got: u64 = std.sys.Fs.read_some(fd, mut buf)?
+        if got == 0u64 { break }
+        c.bytes = c.bytes + got
+    }
+    let bl: u64 = bom_len(buf.view_of())
+    if bl > 0u64 { buf.consume(bl) }
+    let st: ScanState = scan_state_init()
+    loop {
+        if !step_stream_buf(mut buf, spec, mut st, mut c) { return Option.None }
+        let got: u64 = std.sys.Fs.read_some(fd, mut buf)?
+        if got == 0u64 { break }
+        c.bytes = c.bytes + got
+    }
+    finish_stream_buf(buf, spec, mut st, mut c)
+}
+
+/// Streams open `fd` through reusable `buf` (256 KiB). When `known_eof_size > 0` comes from a
+/// regular file on a local filesystem where a short read proves EOF, avoids the trailing `read -> 0`
+/// probe once the opening read returns `known_eof_size` (`< READ_CHUNK`).
+priv fn count_fd_sized(fd: std.os.Fd, spec: LangSpec, mut buf: std.bytes.Bytes, known_eof_size: i64) -> Option<Counts>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    if buf.cap() < READ_CHUNK { buf = std.bytes.Bytes.with_capacity(READ_CHUNK) } else { buf.clear() }
+    let first: u64 = buf.read_from_fd(fd, READ_CHUNK)?
+    if first == 0u64 { return count_bytes(b"", spec) }
+    if first < READ_CHUNK {
+        if known_eof_size > 0i64 && first == known_eof_size.to_u64() {
+            return count_bytes(buf.view_of(), spec)
+        }
+        if buf.read_from_fd(fd, READ_CHUNK - first)? == 0u64 {
+            return count_bytes(buf.view_of(), spec)
+        }
+    }
+    count_fd_from_head(fd, spec, mut buf)?
+}
+
+/// Streams open `fd` through reusable `buf` (256 KiB); returns `None` for binary (`\x00`) files.
+pub fn count_fd(fd: std.os.Fd, spec: LangSpec, mut buf: std.bytes.Bytes) -> Option<Counts>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    count_fd_sized(fd, spec, mut buf, -1i64)?
+}
+
+/// Continues streaming `fd` after its opening bytes are already loaded in `buf`.
+priv fn count_fd_from_head(fd: std.os.Fd, spec: LangSpec, mut buf: std.bytes.Bytes) -> Option<Counts>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let c: Counts = Counts { files: 1u64, lines: 0u64, blanks: 0u64, comments: 0u64, code: 0u64, bytes: buf.len() }
+    while buf.len() < 3u64 {
+        let got: u64 = buf.read_from_fd(fd, READ_CHUNK)?
+        if got == 0u64 { break }
+        c.bytes = c.bytes + got
+    }
+    let bl: u64 = bom_len(buf.view_of())
+    if bl > 0u64 { buf.consume(bl) }
+    let st: ScanState = scan_state_init()
+    loop {
+        if !step_stream_buf(mut buf, spec, mut st, mut c) { return Option.None }
+        let got: u64 = buf.read_from_fd(fd, READ_CHUNK)?
+        if got == 0u64 { break }
+        c.bytes = c.bytes + got
+    }
+    finish_stream_buf(buf, spec, mut st, mut c)
+}

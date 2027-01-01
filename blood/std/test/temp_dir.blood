@@ -1,0 +1,120 @@
+/// Scoped temporary directories for tests: `TempDir` is one directory this process created under
+/// the resolved temp root (`TMPDIR` on POSIX; `TEMP`, `TMP`, `TMPDIR`, or `%SystemRoot%\Temp` on Windows), and `close`
+/// removes the whole tree only after checking the path is still the directory this process made.
+///
+/// The root is always canonical (`std.sys.Fs.resolve`), so macOS's `/tmp -> /private/tmp` link and
+/// any symlinked ancestor are folded away before a name is built, so nothing here opens a path
+/// through a link, which is what a descriptor-relative `O_NOFOLLOW` reader refuses.
+namespace std.r#test;
+
+// compat: expires: 2027-01-28 (#13467) delete after v0.0.29 rewrite sweep to std.fs_ops.TempDir
+/// One temporary directory this process owns, delegating to [[std.fs_ops.TempDir]]. The handle is
+/// `linear` so a caller cannot forget the tree: `close` removes it, `close_quiet` removes it and
+/// drops any failure, and `keep` hands the path back.
+/// Under `blood test`, the runner gives each native `HostEffectful` test a dedicated temporary root
+/// (mode `0700` on POSIX via `TMPDIR`; inherited parent directory ACLs on Windows via
+/// `TEMP`/`TMP`/`TMPDIR`) and removes it when the test finishes, so directories created under
+/// [[tmp_root]] do not leak even if a failed `assert` or trap skips `defer`.
+pub linear struct std.r#test.TempDir {
+    priv inner: std.fs_ops.TempDir,
+    // Mirrors `inner.path()` for vouched compiler callers reading `.path` directly (#13467).
+    priv path: str,
+}
+
+priv fn wrap_temp_dir(move inner: std.fs_ops.TempDir) -> TempDir {
+    let path: str = inner.path().to_owned()
+    TempDir { inner, path }
+}
+
+/// Reads the preferred temp directory environment variable under `flavor`, delegating to
+/// [[std.sys.temp_dir_for]]: `TMPDIR` -> `"/tmp"` on POSIX; [[std.path.WIN_TEMP_VARS]] (`TEMP`,
+/// `TMP`, `TMPDIR`) -> `%SystemRoot%\Temp` (defaulting `SystemRoot` to `"C:\\Windows"`) on Windows,
+/// skipping unset or empty values and trimming trailing non-root separators.
+pub fn tmp_base_in(flavor: std.path.PathFlavor) -> str needs { std.sys.Env } {
+    std.sys.temp_dir_for(flavor)
+}
+
+/// The directory `TMPDIR` (POSIX) or `TEMP`/`TMP`/`TMPDIR`/`%SystemRoot%\Temp` (Windows) names, canonical and checked
+/// to be an existing directory. A test provides `std.sys.Env.Test` to keep it in memory.
+pub fn tmp_root() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.rt.temp_dir_root(tmp_base_in(std.path.host_flavor()))?
+}
+
+/// A fresh temporary directory named `.tmp.blood-tmp-<pid>-<n>` (lowercase base36 `<pid>` and `<n>`) under the resolved temp root,
+/// canonicalized and checked to be an existing directory. `close` removes it.
+pub fn TempDir.new() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    wrap_temp_dir(std.fs_ops.TempDir.create("tmp")?)
+}
+
+/// A fresh temporary directory named `.<prefix>.blood-tmp-<pid>-<n>` (lowercase base36 `<pid>` and `<n>`) under the resolved temp root.
+/// `prefix` must be a single leaf name (no `/`, `\`, NUL, `.` or `..`), else fails `Invalid`;
+/// `close` removes the tree.
+pub fn TempDir.with_prefix(prefix: str) -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    wrap_temp_dir(std.fs_ops.TempDir.create(prefix)?)
+}
+
+/// A fresh temporary directory named `.<prefix>.blood-tmp-<pid>-<n>` (lowercase base36 `<pid>` and `<n>`) under `base`, which is
+/// resolved first and must be an existing absolute directory. A taken name steps to the next of
+/// 64, then fails `Exists`; `close` removes the tree.
+pub fn TempDir.new_in(base: str, prefix: str) -> std.r#test.TempDir needs { std.sys.Fs } fails { std.sys.IoError } {
+    wrap_temp_dir(std.fs_ops.TempDir.create_in(base, prefix)?)
+}
+
+/// The directory's canonical path, as an owned copy the caller keeps.
+pub fn TempDir.path(t: std.r#test.TempDir) -> str {
+    t.inner.path().to_owned()
+}
+
+/// The path of `rel` inside the directory, delegating to [[std.fs_ops.TempDir.join]]. Fails
+/// `Invalid` on empty, NUL, absolute, drive-prefixed (on Windows), or `..` inputs. The check is
+/// lexical only and does not follow or reject existing child symlinks on disk.
+pub fn TempDir.join(t: std.r#test.TempDir, rel: str) -> str fails { std.sys.IoError } {
+    std.fs_ops.TempDir.join(t.inner, rel)?
+}
+
+/// Removes the directory and everything under it, delegating to [[std.fs_ops.TempDir.close]].
+/// Runs the same best-effort, path-based checks (including refusing a changed, missing, or newly
+/// reported [[std.sys.FileId]] with `Denied`, without holding an open directory descriptor). A
+/// directory already removed is done, not a failure.
+pub fn TempDir.close(move t: std.r#test.TempDir) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let TempDir { inner, path: _ } = t
+    std.fs_ops.TempDir.close(move inner)?
+}
+
+/// Removes the directory and drops any failure, the cleanup a scope runs on its way out.
+pub fn TempDir.close_quiet(move t: std.r#test.TempDir) needs { std.sys.Fs } {
+    let TempDir { inner, path: _ } = t
+    std.fs_ops.TempDir.close_quiet(move inner)
+}
+
+/// Consumes the handle without removing anything and answers the directory's canonical path, for
+/// a caller that keeps the tree and removes it itself later.
+pub fn TempDir.keep(move t: std.r#test.TempDir) -> str {
+    let TempDir { inner, path: _ } = t
+    std.fs_ops.TempDir.keep(move inner)
+}
+
+/// Runs `body` on a fresh temporary directory under the resolved temp root, removing it
+/// immediately via `TempDir.close_quiet` on return or `fail` (ignoring cleanup errors), and
+/// returns `body`'s result or forwards `E`. Under `blood test`, the runner's per-test temporary
+/// root (`0700` on POSIX; inherited parent directory ACLs on Windows) also reclaims the directory
+/// if `body` aborts via a failed `assert` or trap.
+@inline
+pub fn with_temp_dir<T>(prefix: str, body: |str| -> T from { body } fails E) -> T needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+    let d: std.r#test.TempDir = TempDir.with_prefix(prefix)?
+    defer TempDir.close_quiet(move d)
+    body(TempDir.path(d))?
+}
+
+/// Runs `body` on a fresh temporary directory under `base`, removing it immediately via
+/// `TempDir.close_quiet` on return or `fail` (ignoring cleanup errors), and returns `body`'s
+/// result or forwards `E`. `base` must already exist; a test provides `std.sys.MemFs` to keep it
+/// in memory. Because a failed `assert` or runtime trap bypasses `defer`, a directory under a
+/// custom `base` outside the test runner's temporary root ([[tmp_root]]) is only removed on
+/// structured return or `fail`.
+@inline
+pub fn with_temp_dir_in<T>(base: str, prefix: str, body: |str| -> T from { body } fails E) -> T needs { std.sys.Fs } fails { std.sys.IoError, E } {
+    let d: std.r#test.TempDir = TempDir.new_in(base, prefix)?
+    defer TempDir.close_quiet(move d)
+    body(TempDir.path(d))?
+}
