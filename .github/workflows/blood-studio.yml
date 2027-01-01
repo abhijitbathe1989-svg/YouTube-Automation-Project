@@ -8,12 +8,14 @@ on:
       - "feat/blood-notebooklm-script-automation-2027-01-01"
       - "feat/blood-script-to-longform-engine-2027-01-01"
       - "feat/research-agent-2027-01-01"
+      - "feat/fact-check-agent-2027-01-01"
   pull_request:
     branches:
       - main
       - "feat/blood-studio-domain-orchestration-2027-01-01"
       - "feat/blood-long-form-video-production-2027-01-01"
       - "feat/blood-script-to-longform-engine-2027-01-01"
+      - "feat/research-agent-2027-01-01"
   workflow_dispatch:
 
 permissions:
