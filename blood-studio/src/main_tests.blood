@@ -1,0 +1,32 @@
+namespace studio
+
+test "research can proceed to a script draft" {
+    assert advance(.Intake, .NoApproval) == .Some(.Research)
+    assert advance(.Research, .NoApproval) == .Some(.ScriptDraft)
+}
+
+test "script approval is mandatory before production" {
+    assert advance(.ScriptDraft, .NoApproval) == .None
+    assert advance(.ScriptDraft, .Approved) == .Some(.ScriptApproved)
+    assert advance(.ScriptApproved, .NoApproval) == .Some(.Production)
+}
+
+test "quality failure blocks the workflow" {
+    assert advance(.Rendered, .QaFailed) == .None
+    assert advance(.Rendered, .QaPassed) == .Some(.QaPassed)
+}
+
+test "final review and publish approvals are separate" {
+    assert advance(.QaPassed, .NoApproval) == .None
+    assert advance(.QaPassed, .Approved) == .Some(.FinalApproved)
+    assert advance(.FinalApproved, .NoApproval) == .None
+    assert advance(.FinalApproved, .Approved) == .Some(.ReadyForManualUpload)
+    assert !can_publish(.FinalApprovalMissing)
+    assert !can_publish(.PublishApprovalMissing)
+    assert !can_publish(.BothApprovalsMissing)
+    assert can_publish(.BothApproved)
+}
+
+test "manual upload ready is terminal in this MVP" {
+    assert advance(.ReadyForManualUpload, .Approved) == .None
+}

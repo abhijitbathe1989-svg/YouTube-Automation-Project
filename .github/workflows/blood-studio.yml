@@ -1,0 +1,41 @@
+name: BLOOD YouTube Studio MVP
+
+on:
+  push:
+    branches:
+      - "feat/blood-youtube-studio-mvp-2027-01-01"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-studio-mvp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blood-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install pinned Blood compiler
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.29
+        with:
+          version: "0.0.29"
+      - name: Check Blood package
+        working-directory: blood-studio
+        run: blood check
+      - name: Test approval and QA gates
+        working-directory: blood-studio
+        run: blood test
+      - name: Lint Blood package
+        working-directory: blood-studio
+        run: blood lint
+      - name: Run Blood Studio CLI
+        working-directory: blood-studio
+        run: blood run

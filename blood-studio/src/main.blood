@@ -1,0 +1,62 @@
+namespace studio
+
+/// Lifecycle stages managed by the MVP workflow control plane.
+@derive(Copy, std.Eq, std.Show)
+pub enum Stage {
+    Intake,
+    Research,
+    ScriptDraft,
+    ScriptApproved,
+    Production,
+    Rendered,
+    QaPassed,
+    FinalApproved,
+    ReadyForManualUpload,
+}
+
+/// A named gate signal prevents ambiguous boolean arguments.
+@derive(Copy, std.Eq, std.Show)
+enum GateSignal {
+    NoApproval,
+    Approved,
+    QaFailed,
+    QaPassed,
+}
+
+/// Separate final-review and publishing decisions.
+@derive(Copy, std.Eq, std.Show)
+enum PublicationGate {
+    FinalApprovalMissing,
+    PublishApprovalMissing,
+    BothApprovalsMissing,
+    BothApproved,
+}
+
+/// Returns the next stage only when the required gate is satisfied.
+/// This function changes workflow state only; it never uploads or publishes.
+fn advance(stage: Stage, gate: GateSignal) -> Option<Stage> {
+    match stage {
+        .Intake => .Some(.Research),
+        .Research => .Some(.ScriptDraft),
+        .ScriptDraft => if gate == .Approved { .Some(.ScriptApproved) } else { .None },
+        .ScriptApproved => .Some(.Production),
+        .Production => .Some(.Rendered),
+        .Rendered => if gate == .QaPassed { .Some(.QaPassed) } else { .None },
+        .QaPassed => if gate == .Approved { .Some(.FinalApproved) } else { .None },
+        .FinalApproved => if gate == .Approved { .Some(.ReadyForManualUpload) } else { .None },
+        .ReadyForManualUpload => .None,
+    }
+}
+
+/// Publishing is permitted only when both independent approvals exist.
+fn can_publish(gate: PublicationGate) -> bool {
+    gate == .BothApproved
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let _workflow_probe = advance(.Intake, .NoApproval)
+    let _publication_probe = can_publish(.BothApprovalsMissing)
+    std.sys.Stdio.write_out(std.bytes.of_str(
+        "BLOOD YouTube Studio MVP\\nWorkflow gate core: ready\\nExternal publishing: disabled; human approval required\\n"
+    ))?
+}

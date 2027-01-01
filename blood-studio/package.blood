@@ -1,0 +1,6 @@
+Package {
+    name: "blood_youtube_studio"
+    src: "src"
+    entry: "studio.main"
+    toolchain: "0.0.29"
+}
