@@ -231,7 +231,7 @@ pub fn research_probe() -> bool {
         claim_id: "claim-demo-001",
         claim_text: "AI adoption is changing technology workflows.",
         kind: .Fact,
-        source_ids: ["src-demo-001".clone()],
+        source_ids: ["src-demo-001".to_owned()],
         evidence: [ResearchEvidence {
             source_id: "src-demo-001",
             excerpt: "The report describes changes in technology workflows.",
