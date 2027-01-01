@@ -19,7 +19,7 @@ fn test_claim() -> ResearchClaim {
         claim_id: "claim-001",
         claim_text: "AI adoption is changing technology workflows.",
         kind: .Fact,
-        source_ids: ["src-001"],
+        source_ids: ["src-001".clone()],
         evidence: [ResearchEvidence {
             source_id: "src-001",
             excerpt: "The source describes changes in technology workflows.",
@@ -113,24 +113,24 @@ test "evidence must resolve to a retrieved source" {
         excerpt: "A relevant excerpt.",
         location: "page 4",
     }
-    assert evidence_is_usable(evidence, [source])
+    assert evidence_is_usable(evidence, [test_source()])
     let orphan = ResearchEvidence {
         source_id: "missing-source",
         excerpt: "An excerpt without a source.",
         location: "page 1",
     }
-    assert !evidence_is_usable(orphan, [source])
+    assert !evidence_is_usable(orphan, [test_source()])
 }
 
 test "claims require linked sources and matching evidence" {
     let source = test_source()
     let claim = test_claim()
-    assert claim_is_ready_for_fact_check(claim, [source])
+    assert claim_is_ready_for_fact_check(claim, [test_source()])
     let orphan_claim = ResearchClaim {
         claim_id: "claim-orphan",
         claim_text: "A claim with no source.",
         kind: .Fact,
-        source_ids: ["missing-source"],
+        source_ids: ["missing-source".clone()],
         evidence: [ResearchEvidence {
             source_id: "missing-source",
             excerpt: "Unlinked evidence.",
@@ -147,7 +147,7 @@ test "forecast claims require explicit uncertainty notes" {
         claim_id: "claim-forecast-001",
         claim_text: "AI adoption may increase in 2027.",
         kind: .Forecast,
-        source_ids: ["src-001"],
+        source_ids: ["src-001".clone()],
         evidence: [ResearchEvidence {
             source_id: "src-001",
             excerpt: "The source presents a projected adoption scenario.",
@@ -155,12 +155,12 @@ test "forecast claims require explicit uncertainty notes" {
         }],
         uncertainty_note: "This is a forecast, not an established outcome.",
     }
-    assert claim_is_ready_for_fact_check(forecast, [source])
+    assert claim_is_ready_for_fact_check(forecast, [test_source()])
     let unsupported = ResearchClaim {
         claim_id: "claim-forecast-002",
         claim_text: "AI adoption will increase in 2027.",
         kind: .Forecast,
-        source_ids: ["src-001"],
+        source_ids: ["src-001".clone()],
         evidence: [ResearchEvidence {
             source_id: "src-001",
             excerpt: "The source presents a projected adoption scenario.",
@@ -168,7 +168,7 @@ test "forecast claims require explicit uncertainty notes" {
         }],
         uncertainty_note: "",
     }
-    assert !claim_is_ready_for_fact_check(unsupported, [source])
+    assert !claim_is_ready_for_fact_check(unsupported, [test_source()])
 }
 
 test "research report derives readiness from actual evidence records" {
