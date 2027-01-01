@@ -133,6 +133,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let _script_prompt_probe = studio.script_prompt.script_prompt_probe()
     let _scene_probe = studio.scene_planner.scene_planner_probe()
     let _timeline_probe = studio.timeline.timeline_probe()
+    let _render_plan_probe = studio.render_plan.render_plan_probe()
     std.sys.Stdio.write_out(std.bytes.of_str(
         "BLOOD YouTube Studio\\nDomain model: initialized\\nWorkflow gate core: ready\\nExternal publishing: disabled; human approval required\\n"
     ))?
