@@ -1,31 +1,32 @@
 namespace studio
 
 test "research can proceed to a script draft" {
-    assert advance(.Intake, false, false) == .Some(.Research)
-    assert advance(.Research, false, false) == .Some(.ScriptDraft)
+    assert advance(.Intake, .NoApproval) == .Some(.Research)
+    assert advance(.Research, .NoApproval) == .Some(.ScriptDraft)
 }
 
 test "script approval is mandatory before production" {
-    assert advance(.ScriptDraft, false, false) == .None
-    assert advance(.ScriptDraft, true, false) == .Some(.ScriptApproved)
-    assert advance(.ScriptApproved, false, false) == .Some(.Production)
+    assert advance(.ScriptDraft, .NoApproval) == .None
+    assert advance(.ScriptDraft, .Approved) == .Some(.ScriptApproved)
+    assert advance(.ScriptApproved, .NoApproval) == .Some(.Production)
 }
 
 test "quality failure blocks the workflow" {
-    assert advance(.Rendered, false, false) == .None
-    assert advance(.Rendered, false, true) == .Some(.QaPassed)
+    assert advance(.Rendered, .QaFailed) == .None
+    assert advance(.Rendered, .QaPassed) == .Some(.QaPassed)
 }
 
 test "final review and publish approvals are separate" {
-    assert advance(.QaPassed, false, true) == .None
-    assert advance(.QaPassed, true, true) == .Some(.FinalApproved)
-    assert advance(.FinalApproved, false, true) == .None
-    assert advance(.FinalApproved, true, true) == .Some(.ReadyForManualUpload)
-    assert !can_publish(false, true)
-    assert !can_publish(true, false)
-    assert can_publish(true, true)
+    assert advance(.QaPassed, .NoApproval) == .None
+    assert advance(.QaPassed, .Approved) == .Some(.FinalApproved)
+    assert advance(.FinalApproved, .NoApproval) == .None
+    assert advance(.FinalApproved, .Approved) == .Some(.ReadyForManualUpload)
+    assert !can_publish(.FinalApprovalMissing)
+    assert !can_publish(.PublishApprovalMissing)
+    assert !can_publish(.BothApprovalsMissing)
+    assert can_publish(.BothApproved)
 }
 
 test "manual upload ready is terminal in this MVP" {
-    assert advance(.ReadyForManualUpload, true, true) == .None
+    assert advance(.ReadyForManualUpload, .Approved) == .None
 }
