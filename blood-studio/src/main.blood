@@ -130,6 +130,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let _workflow_probe = advance(.Intake, .NoApproval)
     let _publication_probe = can_publish(.BothApprovalsMissing)
     let _script_probe = studio.script.script_probe()
+    let _script_prompt_probe = studio.script_prompt.script_prompt_probe()
     let _scene_probe = studio.scene_planner.scene_planner_probe()
     let _timeline_probe = studio.timeline.timeline_probe()
     std.sys.Stdio.write_out(std.bytes.of_str(
