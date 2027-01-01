@@ -136,7 +136,7 @@ test "claims require linked sources and matching evidence" {
         }],
         uncertainty_note: "",
     }
-    assert !claim_is_ready_for_fact_check(orphan_claim, [source])
+    assert !claim_is_ready_for_fact_check(orphan_claim, [test_source()])
 }
 
 test "forecast claims require explicit uncertainty notes" {
