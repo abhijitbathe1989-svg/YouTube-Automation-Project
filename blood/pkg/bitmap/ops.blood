@@ -1,0 +1,456 @@
+// Kernel: 3x3 Roaring container set ops use u8x32 SIMD, galloping merges, and run sweeps.
+// Reference: pkg/bitmap/roaring_tests.blood#ref_set_op
+// Test: pkg/bitmap/roaring_tests.blood#Roaring 3x3 ops match scalar reference oracle
+/// All 3x3 container-pair set operations (`AND`, `OR`, `XOR`, `ANDNOT`), in-place owned variants,
+/// zero-allocation cardinality and predicate kernels, and container range mutations.
+///
+/// Key performance kernels:
+/// - `Bitset x Bitset`: single-pass `std.simd.u8x32` + `u8x32.usdot` (accumulating 16
+///   byte-popcounts per lane, max 128, before widening), plus `u8x64` early-exit scans for
+///   `disjoint` and `subset`.
+/// - `Array x Array`: galloping search for skewed pairs (`32 * small < large`, or
+///   `16 * small < large` for `subset`) and one shared branchless two-pointer merge for balanced
+///   pairs, with 64-element stack scratch for `AND`, `XOR`, and `ANDNOT` (`array_or_array`
+///   allocates `Vec.filled<u16>(sum, 0)` directly).
+/// - `Array x Bitset`: shared branchless byte-table bit extraction (with 64-element stack scratch
+///   for filtering) and in-place mutation.
+/// - `Run x Run` and `Run x Array`: single-pass interval sweeps into an unzeroed `RunBuilder`
+///   holding the open run and exact cardinality in registers, with O(1) contiguous-array shortcuts.
+/// - `Run x Bitset` and ranges: single-pass 64-bit word edits tracking exact cardinality deltas.
+///
+/// Kernel implementations live in `ops/bitset.blood` (`Bitset x Bitset`, `Run x Bitset`, and
+/// `WordSpan`), `ops/array.blood` (`Array x Array` and `Array x Bitset`), and `ops/run.blood`
+/// (`Run x Run` and `Array x Run`).
+namespace bitmap
+
+priv const SCRATCH_LEN: u64 = 64
+priv const SKEW_FACTOR: u64 = 32
+priv const SUBSET_SKEW_FACTOR: u64 = 16
+priv const FULL_CARD: u32 = 65536
+priv const MAX_VALUE: u32 = 65535
+
+@derive(Copy)
+priv enum BitOp {
+    And,
+    Or,
+    Xor,
+    AndNot,
+}
+
+@derive(Copy)
+priv enum BitMut {
+    Set,
+    Clear,
+    Flip,
+}
+
+@derive(Copy)
+priv enum KeepMode {
+    Present,
+    Absent,
+}
+
+// --- Shared canonicalization and slice helpers ---
+
+@inline
+priv fn is_full_run(runs: [u32]) -> bool {
+    runs.len() == 1 && runs[0] == FULL_RUN
+}
+
+@inline
+@overflow(wrap)
+priv fn is_skewed(small_len: u64, large_len: u64) -> bool {
+    small_len * SKEW_FACTOR < large_len
+}
+
+@inline
+priv fn container_from_bitset(move bytes: Vec<u8>, card: u32) -> Option<Container> {
+    if card == 0 { return .None }
+    if card.to_u64() <= ARRAY_MAX_LEN {
+        return .Some(.Array { values: bitset_bytes_to_array(bytes.view_of(), card) })
+    }
+    .Some(.Bitset { card, bytes: move bytes })
+}
+
+@inline
+priv fn container_from_array_prefix(move values: Vec<u16>, len: u64) -> Option<Container> {
+    if len == 0 { return .None }
+    values.truncate(len)
+    .Some(.Array { values: move values })
+}
+
+/// Unwraps the result of a union of canonical non-empty containers; traps if empty.
+@inline
+priv fn unwrap_nonempty(move result: Option<Container>) -> Container {
+    match move result {
+        .Some(c) => move c,
+        .None => {
+            assert false
+            .Array { values: Vec.new<u16>() }
+        },
+    }
+}
+
+// --- Dispatch across all 3x3 container combinations ---
+
+priv fn container_and(a: Container, b: Container) -> Option<Container> {
+    match a {
+        .Array { values: a_vals } => match b {
+            .Array { values: b_vals } => array_and_array(a_vals.view_of(), b_vals.view_of()),
+            .Bitset { bytes, .. } => {
+                array_filter_bitset(a_vals.view_of(), bytes.view_of(), .Present)
+            },
+            .Run { runs } => array_filter_run(a_vals.view_of(), runs.view_of(), .Present),
+        },
+        .Bitset { card, bytes: a_bytes } => match b {
+            .Array { values } => array_filter_bitset(values.view_of(), a_bytes.view_of(), .Present),
+            .Bitset { bytes: b_bytes, .. } => {
+                bitset_apply_new(a_bytes.view_of(), b_bytes.view_of(), .And)
+            },
+            .Run { runs } => run_filter_bitset(runs.view_of(), a_bytes.view_of(), card, .Present),
+        },
+        .Run { runs: a_runs } => match b {
+            .Array { values } => array_filter_run(values.view_of(), a_runs.view_of(), .Present),
+            .Bitset { card, bytes } => {
+                run_filter_bitset(a_runs.view_of(), bytes.view_of(), card, .Present)
+            },
+            .Run { runs: b_runs } => run_and_run(a_runs.view_of(), b_runs.view_of()),
+        },
+    }
+}
+
+priv fn container_or(a: Container, b: Container) -> Container {
+    match a {
+        .Array { values: a_vals } => match b {
+            .Array { values: b_vals } => array_or_array(a_vals.view_of(), b_vals.view_of()),
+            .Bitset { card, bytes } => bitset_or_array_owned(bytes.clone(), card, a_vals.view_of()),
+            .Run { runs } => run_or_array(runs.view_of(), a_vals.view_of()),
+        },
+        .Bitset { card: a_card, bytes: a_bytes } => match b {
+            .Array { values } => bitset_or_array_owned(a_bytes.clone(), a_card, values.view_of()),
+            .Bitset { card: b_card, bytes: b_bytes } => {
+                if a_card == FULL_CARD {
+                    .Bitset { card: a_card, bytes: a_bytes.clone() }
+                } else if b_card == FULL_CARD {
+                    .Bitset { card: b_card, bytes: b_bytes.clone() }
+                } else {
+                    bitset_or_bitset(a_bytes.view_of(), b_bytes.view_of())
+                }
+            },
+            .Run { runs } => bitset_or_run(a_bytes.view_of(), a_card, runs.view_of()),
+        },
+        .Run { runs: a_runs } => match b {
+            .Array { values } => run_or_array(a_runs.view_of(), values.view_of()),
+            .Bitset { card, bytes } => bitset_or_run(bytes.view_of(), card, a_runs.view_of()),
+            .Run { runs: b_runs } => run_or_run(a_runs.view_of(), b_runs.view_of()),
+        },
+    }
+}
+
+priv fn container_xor(a: Container, b: Container) -> Option<Container> {
+    match a {
+        .Array { values: a_vals } => match b {
+            .Array { values: b_vals } => array_xor_array(a_vals.view_of(), b_vals.view_of()),
+            .Bitset { card, bytes } => {
+                bitset_apply_array_owned(bytes.clone(), card, a_vals.view_of(), .Flip)
+            },
+            .Run { runs } => run_xor_array(runs.view_of(), a_vals.view_of()),
+        },
+        .Bitset { card, bytes: a_bytes } => match b {
+            .Array { values } => {
+                bitset_apply_array_owned(a_bytes.clone(), card, values.view_of(), .Flip)
+            },
+            .Bitset { bytes: b_bytes, .. } => {
+                bitset_apply_new(a_bytes.view_of(), b_bytes.view_of(), .Xor)
+            },
+            .Run { runs } => bitset_apply_runs_owned(a_bytes.clone(), card, runs.view_of(), .Flip),
+        },
+        .Run { runs: a_runs } => match b {
+            .Array { values } => run_xor_array(a_runs.view_of(), values.view_of()),
+            .Bitset { card, bytes } => {
+                bitset_apply_runs_owned(bytes.clone(), card, a_runs.view_of(), .Flip)
+            },
+            .Run { runs: b_runs } => run_xor_run(a_runs.view_of(), b_runs.view_of()),
+        },
+    }
+}
+
+priv fn container_andnot(a: Container, b: Container) -> Option<Container> {
+    match a {
+        .Array { values: a_vals } => match b {
+            .Array { values: b_vals } => array_andnot_array(a_vals.view_of(), b_vals.view_of()),
+            .Bitset { bytes, .. } => {
+                array_filter_bitset(a_vals.view_of(), bytes.view_of(), .Absent)
+            },
+            .Run { runs } => array_filter_run(a_vals.view_of(), runs.view_of(), .Absent),
+        },
+        .Bitset { card, bytes: a_bytes } => match b {
+            .Array { values } => {
+                bitset_apply_array_owned(a_bytes.clone(), card, values.view_of(), .Clear)
+            },
+            .Bitset { bytes: b_bytes, .. } => {
+                bitset_apply_new(a_bytes.view_of(), b_bytes.view_of(), .AndNot)
+            },
+            .Run { runs } => {
+                let run_view = runs.view_of()
+                if is_full_run(run_view) {
+                    .None
+                } else {
+                    bitset_apply_runs_owned(a_bytes.clone(), card, run_view, .Clear)
+                }
+            },
+        },
+        .Run { runs: a_runs } => match b {
+            .Array { values } => run_andnot_array(a_runs.view_of(), values.view_of()),
+            .Bitset { card, bytes } => {
+                run_filter_bitset(a_runs.view_of(), bytes.view_of(), card, .Absent)
+            },
+            .Run { runs: b_runs } => run_andnot_run(a_runs.view_of(), b_runs.view_of()),
+        },
+    }
+}
+
+/// Zero-allocation exact cardinality of `a ∩ b`.
+priv fn container_and_card(a: Container, b: Container) -> u32 {
+    match a {
+        .Array { values: a_vals } => match b {
+            .Array { values: b_vals } => array_and_array_card(a_vals.view_of(), b_vals.view_of()),
+            .Bitset { bytes, .. } => array_and_bitset_card(a_vals.view_of(), bytes.view_of()),
+            .Run { runs } => array_and_run_card(a_vals.view_of(), runs.view_of()),
+        },
+        .Bitset { card: a_card, bytes: a_bytes } => match b {
+            .Array { values } => array_and_bitset_card(values.view_of(), a_bytes.view_of()),
+            .Bitset { card: b_card, bytes: b_bytes } => {
+                if a_card == FULL_CARD {
+                    b_card
+                } else if b_card == FULL_CARD {
+                    a_card
+                } else {
+                    bitset_and_bitset_card(a_bytes.view_of(), b_bytes.view_of())
+                }
+            },
+            .Run { runs } => run_and_bitset_card(runs.view_of(), a_bytes.view_of(), a_card),
+        },
+        .Run { runs: a_runs } => match b {
+            .Array { values } => array_and_run_card(values.view_of(), a_runs.view_of()),
+            .Bitset { card, bytes } => run_and_bitset_card(a_runs.view_of(), bytes.view_of(), card),
+            .Run { runs: b_runs } => run_and_run_card(a_runs.view_of(), b_runs.view_of()),
+        },
+    }
+}
+
+/// Zero-allocation disjointness test (`a ∩ b == ∅`).
+priv fn container_disjoint(a: Container, b: Container) -> bool {
+    match a {
+        .Array { values: a_vals } => match b {
+            .Array { values: b_vals } => array_disjoint_array(a_vals.view_of(), b_vals.view_of()),
+            .Bitset { bytes, .. } => array_all_bitset(a_vals.view_of(), bytes.view_of(), .Absent),
+            .Run { runs } => array_all_run(a_vals.view_of(), runs.view_of(), .Absent),
+        },
+        .Bitset { card: a_card, bytes: a_bytes } => match b {
+            .Array { values } => array_all_bitset(values.view_of(), a_bytes.view_of(), .Absent),
+            .Bitset { card: b_card, bytes: b_bytes } => {
+                a_card.to_u64() + b_card.to_u64() <= FULL_CARD.to_u64()
+                    && bitset_test(a_bytes.view_of(), b_bytes.view_of(), .Disjoint)
+            },
+            .Run { runs } => run_all_bitset(runs.view_of(), a_bytes.view_of(), a_card, .Absent),
+        },
+        .Run { runs: a_runs } => match b {
+            .Array { values } => array_all_run(values.view_of(), a_runs.view_of(), .Absent),
+            .Bitset { card, bytes } => {
+                run_all_bitset(a_runs.view_of(), bytes.view_of(), card, .Absent)
+            },
+            .Run { runs: b_runs } => run_disjoint_run(a_runs.view_of(), b_runs.view_of()),
+        },
+    }
+}
+
+/// Zero-allocation subset test (`a ⊆ b`).
+priv fn container_subset(a: Container, b: Container) -> bool {
+    match a {
+        .Array { values: a_vals } => match b {
+            .Array { values: b_vals } => array_subset_array(a_vals.view_of(), b_vals.view_of()),
+            .Bitset { bytes, .. } => array_all_bitset(a_vals.view_of(), bytes.view_of(), .Present),
+            .Run { runs } => array_all_run(a_vals.view_of(), runs.view_of(), .Present),
+        },
+        .Bitset { card: a_card, bytes: a_bytes } => match b {
+            .Array => false,
+            .Bitset { card: b_card, bytes: b_bytes } => {
+                a_card <= b_card && bitset_test(a_bytes.view_of(), b_bytes.view_of(), .Subset)
+            },
+            .Run { runs } => bitset_subset_run(a_bytes.view_of(), a_card, runs.view_of()),
+        },
+        .Run { runs: a_runs } => match b {
+            .Array { values } => run_subset_array(a_runs.view_of(), values.view_of()),
+            .Bitset { card, bytes } => {
+                run_all_bitset(a_runs.view_of(), bytes.view_of(), card, .Present)
+            },
+            .Run { runs: b_runs } => run_subset_run(a_runs.view_of(), b_runs.view_of()),
+        },
+    }
+}
+
+// --- In-place owned container set ops ---
+
+priv fn container_or_owned(move a: Container, b: Container) -> Container {
+    match move a {
+        .Bitset { card, bytes } => match b {
+            .Bitset { bytes: b_bytes, .. } => {
+                if card == FULL_CARD { return .Bitset { card, bytes: move bytes } }
+                let new_card = {
+                    let dst = bytes.slice_mut(0, BITSET_BYTES)
+                    bitset_simd_apply_in_place(mut dst, b_bytes.view_of(), .Or)
+                }
+                .Bitset { card: new_card, bytes: move bytes }
+            },
+            .Array { values } => bitset_or_array_owned(move bytes, card, values.view_of()),
+            .Run { runs } => bitset_or_run_owned(move bytes, card, runs.view_of()),
+        },
+        other => container_or(other, b),
+    }
+}
+
+priv fn container_and_owned(move a: Container, b: Container) -> Option<Container> {
+    match move a {
+        .Bitset { card, bytes } => match b {
+            .Bitset { bytes: b_bytes, .. } => {
+                bitset_apply_owned(move bytes, b_bytes.view_of(), .And)
+            },
+            .Array { values } => array_filter_bitset(values.view_of(), bytes.view_of(), .Present),
+            .Run { runs } => {
+                let run_view = runs.view_of()
+                if is_full_run(run_view) {
+                    .Some(.Bitset { card, bytes: move bytes })
+                } else {
+                    run_filter_bitset(run_view, bytes.view_of(), card, .Present)
+                }
+            },
+        },
+        .Array { values } => match b {
+            .Bitset { bytes, .. } => {
+                array_filter_bitset_owned(move values, bytes.view_of(), .Present)
+            },
+            .Array { values: b_vals } => {
+                array_filter_array_owned(move values, b_vals.view_of(), .Present)
+            },
+            .Run { runs } => array_filter_run_owned(move values, runs.view_of(), .Present),
+        },
+        other => container_and(other, b),
+    }
+}
+
+priv fn container_andnot_owned(move a: Container, b: Container) -> Option<Container> {
+    match move a {
+        .Bitset { card, bytes } => match b {
+            .Bitset { bytes: b_bytes, .. } => {
+                bitset_apply_owned(move bytes, b_bytes.view_of(), .AndNot)
+            },
+            .Array { values } => {
+                bitset_apply_array_owned(move bytes, card, values.view_of(), .Clear)
+            },
+            .Run { runs } => bitset_apply_runs_owned(move bytes, card, runs.view_of(), .Clear),
+        },
+        .Array { values } => match b {
+            .Bitset { bytes, .. } => {
+                array_filter_bitset_owned(move values, bytes.view_of(), .Absent)
+            },
+            .Array { values: b_vals } => {
+                array_filter_array_owned(move values, b_vals.view_of(), .Absent)
+            },
+            .Run { runs } => array_filter_run_owned(move values, runs.view_of(), .Absent),
+        },
+        other => container_andnot(other, b),
+    }
+}
+
+priv fn container_xor_owned(move a: Container, b: Container) -> Option<Container> {
+    match move a {
+        .Bitset { card, bytes } => match b {
+            .Bitset { bytes: b_bytes, .. } => {
+                bitset_apply_owned(move bytes, b_bytes.view_of(), .Xor)
+            },
+            .Array { values } => {
+                bitset_apply_array_owned(move bytes, card, values.view_of(), .Flip)
+            },
+            .Run { runs } => bitset_apply_runs_owned(move bytes, card, runs.view_of(), .Flip),
+        },
+        other => container_xor(other, b),
+    }
+}
+
+// --- Container range mutations (inclusive [lo, hi], zero temporary container allocation) ---
+
+@inline
+@overflow(wrap)
+priv fn small_range_values(lo: u32, count: u32) -> [u16; 3] {
+    let vals = [lo.to_u16(), 0, 0]
+    if count >= 2 { vals[1] = (lo + 1).to_u16() }
+    if count >= 3 { vals[2] = (lo + 2).to_u16() }
+    vals
+}
+
+@overflow(wrap)
+priv fn container_insert_range_owned(move c: Container, lo: u32, hi: u32) -> Container {
+    if lo == 0 && hi == MAX_VALUE { return container_full() }
+    let span = hi - lo + 1
+    match move c {
+        .Bitset { card, bytes } => {
+            if card == FULL_CARD { return .Bitset { card, bytes: move bytes } }
+            let new_card = {
+                let dst = bytes.slice_mut(0, BITSET_BYTES)
+                bitset_edit_range_in_place(mut dst, lo, hi, card, .Set)
+            }
+            if new_card == FULL_CARD && span > RANGE_ARRAY_MAX {
+                container_full()
+            } else {
+                .Bitset { card: new_card, bytes: move bytes }
+            }
+        },
+        .Run { runs } => {
+            let single = [run_from_bounds(lo, hi)]
+            run_or_run(runs.view_of(), single)
+        },
+        .Array { values } => {
+            if span <= RANGE_ARRAY_MAX {
+                let small = small_range_values(lo, span)
+                array_or_array(values.view_of(), small[0..span.to_u64()])
+            } else {
+                let single = [run_from_bounds(lo, hi)]
+                run_or_array(single, values.view_of())
+            }
+        },
+    }
+}
+
+priv fn container_remove_range_owned(move c: Container, lo: u32, hi: u32) -> Option<Container> {
+    if lo == 0 && hi == MAX_VALUE { return .None }
+    match move c {
+        .Bitset { card, bytes } => bitset_apply_range_owned(move bytes, card, lo, hi, .Clear),
+        .Run { runs } => {
+            let single = [run_from_bounds(lo, hi)]
+            run_andnot_run(runs.view_of(), single)
+        },
+        .Array { values } => array_remove_range_owned(move values, lo, hi),
+    }
+}
+
+@overflow(wrap)
+priv fn container_flip_range_owned(move c: Container, lo: u32, hi: u32) -> Option<Container> {
+    let span = hi - lo + 1
+    match move c {
+        .Bitset { card, bytes } => bitset_apply_range_owned(move bytes, card, lo, hi, .Flip),
+        .Run { runs } => {
+            let single = [run_from_bounds(lo, hi)]
+            run_xor_run(runs.view_of(), single)
+        },
+        .Array { values } => {
+            if span <= RANGE_ARRAY_MAX {
+                let small = small_range_values(lo, span)
+                array_xor_array(values.view_of(), small[0..span.to_u64()])
+            } else {
+                let single = [run_from_bounds(lo, hi)]
+                run_xor_array(single, values.view_of())
+            }
+        },
+    }
+}
