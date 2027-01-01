@@ -1,0 +1,74 @@
+namespace studio.orchestrator
+
+/// First BLOOD production pipeline stages; each stage maps to one department.
+@derive(Copy, std.Eq, std.Show)
+pub enum WorkflowStage {
+    Research,
+    FactCheck,
+    Scriptwriting,
+    Visuals,
+    Voice,
+    Editing,
+    Thumbnail,
+    SearchOptimization,
+    QualityAssurance,
+    Publishing,
+}
+
+/// Workflow execution state.
+@derive(Copy, std.Eq, std.Show)
+pub enum WorkflowState {
+    Draft,
+    Validated,
+    AwaitingApproval,
+    Running,
+    Completed,
+    Blocked,
+    Failed,
+}
+
+/// A workflow policy snapshot. Publishing is always independently gated.
+@derive(Copy, std.Eq, std.Show)
+pub struct WorkflowPolicy {
+    pub all_agents_registered: bool,
+    pub all_capabilities_ready: bool,
+    pub human_approved: bool,
+    pub publish_approved: bool,
+}
+
+/// Validate readiness before orchestration. Publishing requires its own approval.
+pub fn can_start(policy: WorkflowPolicy) -> bool {
+    policy.all_agents_registered && policy.all_capabilities_ready && policy.human_approved
+}
+
+/// The workflow may enter its publishing stage only after separate publish approval.
+pub fn can_enter_publishing(policy: WorkflowPolicy) -> bool {
+    can_start(policy) && policy.publish_approved
+}
+
+/// Pure workflow transition validator; no worker is started here.
+pub fn can_transition(from: WorkflowState, to: WorkflowState) -> bool {
+    match from {
+        .Draft => to == .Validated || to == .Blocked,
+        .Validated => to == .AwaitingApproval || to == .Blocked,
+        .AwaitingApproval => to == .Running || to == .Blocked,
+        .Running => to == .Completed || to == .Failed || to == .Blocked,
+        .Completed => false,
+        .Blocked => false,
+        .Failed => false,
+    }
+}
+
+pub fn orchestrator_probe() -> bool {
+    let policy = WorkflowPolicy {
+        all_agents_registered: true,
+        all_capabilities_ready: true,
+        human_approved: true,
+        publish_approved: false,
+    }
+    can_start(policy)
+        && !can_enter_publishing(policy)
+        && can_transition(.Draft, .Validated)
+        && can_transition(.Running, .Completed)
+        && !can_transition(.Completed, .Running)
+}
