@@ -154,5 +154,43 @@ pub fn research_probe() -> bool {
         requested_source_count: 10,
         question_count: 5,
     }
+    let source = ResearchSource {
+        source_id: "src-demo-001",
+        canonical_url: "https://example.org/ai-report",
+        publisher: "Example Research Institute",
+        title: "AI Research Report",
+        published_at: "2026-12-15",
+        retrieved_at: "2027-01-01T00:00:00Z",
+        content_hash: "sha256:fixture",
+        kind: .Primary,
+        state: .Retrieved,
+    }
+    let claim = ResearchClaim {
+        claim_id: "claim-demo-001",
+        claim_text: "AI adoption is changing technology workflows.",
+        kind: .Fact,
+        source_reference_count: 1,
+        evidence_excerpt_count: 1,
+        uncertainty_note: "",
+    }
+    let report = ResearchReport {
+        report_id: "report-demo-001",
+        request_id: "research-demo-001",
+        source_count: 1,
+        claim_count: 1,
+        unresolved_gap_count: 0,
+        all_sources_have_provenance: true,
+        all_claims_have_evidence: true,
+        forecasts_are_labelled: true,
+        status: .ReadyForFactCheck,
+    }
     request_is_valid(request)
+        && question_is_valid(ResearchQuestion {
+            question_id: "question-demo-001",
+            prompt: "What changed in AI technology?",
+            scope: "2027 technology developments",
+        })
+        && source_is_usable(source)
+        && claim_is_ready_for_fact_check(claim)
+        && report_is_ready_for_fact_check(report)
 }
