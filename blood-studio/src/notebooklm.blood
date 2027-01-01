@@ -64,3 +64,16 @@ fn transfer_is_allowed(request: TransferRequest) -> bool {
 fn source_is_ready(state: IngestionState) -> bool {
     state == .Active
 }
+
+/// Production entry point for the NotebookLM policy checks.
+/// This is a local capability probe only; it performs no network request.
+pub fn policy_probe() -> bool {
+    let request = TransferRequest {
+        account: .PersonalGoogleAccount,
+        api: .PublicPreviewEnabled,
+        format: .Markdown,
+        approval: .Approved,
+        content_bytes: 1200,
+    }
+    transfer_is_allowed(request) && source_is_ready(.Active)
+}
