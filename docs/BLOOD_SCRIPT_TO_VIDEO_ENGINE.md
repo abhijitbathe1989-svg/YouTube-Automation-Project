@@ -3,6 +3,7 @@
 ## Implemented in BLOOD
 
 - `studio.script`: structured script package, source-count and fact-check validation, editorial approval gate.
+- `studio.script_prompt`: validated, provider-neutral long-form script prompt builder with explicit factuality and citation constraints.
 - `studio.scene_planner`: scene contract linking script sections to narration, visual briefs, subtitles, duration and source references.
 - `studio.timeline`: 16:9 render profile, timeline validation and render-readiness gate.
 - BLOOD entry point calls module probes so the compiler and linter see the modules as reachable.
