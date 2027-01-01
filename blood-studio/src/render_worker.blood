@@ -22,7 +22,7 @@ pub fn run_ffmpeg(job: studio.render_plan.RenderJob) -> std.sys.Output
     std.sys.arg(mut cmd, "-r");
     std.sys.arg(mut cmd, std.text.show(job.frames_per_second));
     std.sys.arg(mut cmd, "-vf");
-    std.sys.arg(mut cmd, "scale=" + std.text.show(job.width) + ":" + std.text.show(job.height));
+    std.sys.arg(mut cmd, "scale=${std.text.show(job.width)}:${std.text.show(job.height)}");
     std.sys.arg(mut cmd, "-c:v");
     std.sys.arg(mut cmd, job.video_codec);
     std.sys.arg(mut cmd, "-preset");
