@@ -1,0 +1,158 @@
+namespace studio.research
+
+/// Source category used for research provenance.
+@derive(Copy, std.Eq, std.Show)
+pub enum SourceKind {
+    Primary,
+    Secondary,
+}
+
+/// Retrieval state. Only Retrieved sources can support research claims.
+@derive(Copy, std.Eq, std.Show)
+pub enum SourceState {
+    Candidate,
+    Retrieved,
+    Rejected,
+}
+
+/// Separates factual statements from predictions and commentary.
+@derive(Copy, std.Eq, std.Show)
+pub enum ClaimKind {
+    Fact,
+    Forecast,
+    Opinion,
+}
+
+/// Research report lifecycle before fact-checking.
+@derive(Copy, std.Eq, std.Show)
+pub enum ResearchStatus {
+    Draft,
+    ReadyForFactCheck,
+    Blocked,
+}
+
+/// Normalized task accepted by the Research Agent.
+@derive(std.Eq, std.Show)
+pub struct ResearchRequest {
+    pub request_id: str,
+    pub topic: str,
+    pub language: str,
+    pub audience: str,
+    pub requested_source_count: u64,
+    pub question_count: u64,
+}
+
+/// A focused question generated from the research objective.
+@derive(std.Eq, std.Show)
+pub struct ResearchQuestion {
+    pub question_id: str,
+    pub prompt: str,
+    pub scope: str,
+}
+
+/// A source record with retrieval and provenance metadata.
+/// A source is not usable evidence until its content has been retrieved and hashed.
+@derive(std.Eq, std.Show)
+pub struct ResearchSource {
+    pub source_id: str,
+    pub canonical_url: str,
+    pub publisher: str,
+    pub title: str,
+    pub published_at: str,
+    pub retrieved_at: str,
+    pub content_hash: str,
+    pub kind: SourceKind,
+    pub state: SourceState,
+}
+
+/// A claim extracted from retrieved research material.
+@derive(std.Eq, std.Show)
+pub struct ResearchClaim {
+    pub claim_id: str,
+    pub claim_text: str,
+    pub kind: ClaimKind,
+    pub source_reference_count: u64,
+    pub evidence_excerpt_count: u64,
+    pub uncertainty_note: str,
+}
+
+/// Structured report passed to the Fact-check Agent.
+@derive(std.Eq, std.Show)
+pub struct ResearchReport {
+    pub report_id: str,
+    pub request_id: str,
+    pub source_count: u64,
+    pub claim_count: u64,
+    pub unresolved_gap_count: u64,
+    pub all_sources_have_provenance: bool,
+    pub all_claims_have_evidence: bool,
+    pub forecasts_are_labelled: bool,
+    pub status: ResearchStatus,
+}
+
+/// Reject incomplete research requests and unreasonable collection limits.
+pub fn request_is_valid(request: ResearchRequest) -> bool {
+    request.request_id != ""
+        && request.topic != ""
+        && request.language != ""
+        && request.audience != ""
+        && request.requested_source_count > 0
+        && request.requested_source_count <= 100
+        && request.question_count > 0
+        && request.question_count <= 50
+}
+
+/// Research questions must have a stable identifier, prompt and scope.
+pub fn question_is_valid(question: ResearchQuestion) -> bool {
+    question.question_id != ""
+        && question.prompt != ""
+        && question.scope != ""
+}
+
+/// Only retrieved HTTPS sources with provenance can be used as evidence.
+pub fn source_is_usable(source: ResearchSource) -> bool {
+    source.source_id != ""
+        && source.canonical_url.starts_with("https://")
+        && source.publisher != ""
+        && source.title != ""
+        && source.published_at != ""
+        && source.retrieved_at != ""
+        && source.content_hash != ""
+        && source.state == .Retrieved
+}
+
+/// Claims need traceable source references and evidence excerpts.
+/// Forecasts must carry an explicit uncertainty note.
+pub fn claim_is_ready_for_fact_check(claim: ResearchClaim) -> bool {
+    claim.claim_id != ""
+        && claim.claim_text != ""
+        && claim.source_reference_count > 0
+        && claim.evidence_excerpt_count > 0
+        && (claim.kind != .Forecast || claim.uncertainty_note != "")
+}
+
+/// The report can advance only when research is complete and traceable.
+pub fn report_is_ready_for_fact_check(report: ResearchReport) -> bool {
+    report.report_id != ""
+        && report.request_id != ""
+        && report.source_count > 0
+        && report.claim_count > 0
+        && report.unresolved_gap_count == 0
+        && report.all_sources_have_provenance
+        && report.all_claims_have_evidence
+        && report.forecasts_are_labelled
+        && report.status == .ReadyForFactCheck
+}
+
+/// Deterministic probe used to wire the module into the application.
+pub fn research_probe() -> bool {
+    let request = ResearchRequest {
+        request_id: "research-demo-001",
+        topic: "AI technology developments",
+        language: "mr-IN",
+        audience: "Marathi-speaking general audience",
+        requested_source_count: 10,
+        question_count: 5,
+    }
+    request_is_valid(request)
+}
