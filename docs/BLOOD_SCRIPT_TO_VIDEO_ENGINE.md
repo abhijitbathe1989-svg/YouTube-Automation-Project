@@ -28,3 +28,8 @@ This increment implements BLOOD-native data contracts and deterministic policy l
 ## Validation
 
 CI runs the pinned upstream Blood toolchain with `blood check`, `blood test`, `blood lint` and `blood run` from `blood-studio/`.
+
+
+## Cloud render worker boundary
+
+The BLOOD render worker now invokes `ffmpeg` through `std.sys.Process.run_status`. It expects a prepared concat manifest and approved media assets in a writable workspace. The worker does not yet create those assets, generate narration, build the concat manifest, upload output to object storage, or deploy a cloud service. Those are separate production increments. CI installs FFmpeg to verify the runtime dependency is present; a real end-to-end MP4 test still requires a fixture manifest and media assets.
