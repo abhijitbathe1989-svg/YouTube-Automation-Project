@@ -54,6 +54,16 @@ Ingestion is considered ready only when Google reports `ACTIVE`.
 
 These are policy contracts, not a live network adapter. The current increment does not make OAuth requests, call Google, create notebooks, upload scripts, or store credentials.
 
+## One-time Google setup (user action)
+
+1. Sign in once at https://notebook.google.com/ using the personal Google Account that will own the notebooks.
+2. Select or create a Google Cloud project and enable `notebook.googleapis.com`.
+3. Authorize the Notebook API scope using Google's documented OAuth flow: `https://www.googleapis.com/auth/notebook` (the quickstart also shows the Cloud Platform scope for Application Default Credentials).
+4. Send the selected project ID as `x-goog-user-project` on API calls.
+5. Create or select the destination notebook only after OAuth succeeds; then submit the approved Markdown source and poll until the source state is `ACTIVE` or `FAILED`.
+
+The official quickstart requires a one-time Gemini Notebook sign-in before notebook creation. Never ask the user to paste access tokens or client secrets into chat or commit them to the repository.
+
 ## Credentials and mobile-first setup
 
 - Never commit OAuth tokens, client secrets or project credentials.
