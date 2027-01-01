@@ -1,0 +1,139 @@
+namespace blood_swift;
+
+priv const HP_RUNTIME: str = "extern int32_t blood_thread_enter(void);\nextern void blood_thread_leave(void);\nextern int32_t blood_last_trap_code(void);\nextern const char *blood_last_trap_msg(void);\nextern int32_t blood_cdylib_last_trap(void);\n"
+
+priv const HP_EMPTY_SCHEMA: str = "module Demo\nheader demo.h\nsymbols dm_\ntypes demo_\nerror E\n  1 bad\n"
+
+priv const HP_POINT_SCHEMA: str = "module Demo\nheader demo.h\nsymbols dm_\ntypes demo_\nerror E\n  1 bad\nrecord Point\n  x i64\n  y i64\n"
+
+priv const HP_POINT_BODY: str = "typedef struct demo_Point {\n    int64_t x;\n    int64_t y;\n} demo_Point;\n"
+
+priv fn hp_validate_err(s: Schema, h: Header) -> Option<Fault> {
+    match try validate(s, h) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+priv fn hp_assert_fails(s: Schema, header: str, want: str) needs { std.test.Asserts } {
+    let assert .Some(e) = hp_validate_err(s, parse_header(header))
+    std.test.assert_msg(e.why == want, "fault `${e.why}` != `${want}`")
+}
+
+priv fn hp_assert_point_fails(s: Schema, text: str, want: str) needs { std.test.Asserts } {
+    hp_assert_fails(s, "${HP_RUNTIME}${HP_POINT_BODY}${text}", want)
+}
+
+test "header duplicate detection names the first repeated declaration in each kind" {
+    let s: Schema = parse_schema(HP_EMPTY_SCHEMA)?
+    let dup_fn: str = "${HP_RUNTIME}extern void dm_a(void);\nextern void dm_b(void);\nextern void dm_b(void);\nextern void dm_a(void);\n"
+    hp_assert_fails(s, dup_fn, "C header declares `dm_b` twice")
+
+    let dup_struct: str = "${HP_RUNTIME}typedef struct S_a {\n    int64_t x;\n} S_a;\ntypedef struct S_b {\n    int64_t x;\n} S_b;\ntypedef struct S_b {\n    int64_t x;\n} S_b;\ntypedef struct S_a {\n    int64_t x;\n} S_a;\n"
+    hp_assert_fails(s, dup_struct, "C header declares struct `S_b` twice")
+
+    let dup_enum: str = "${HP_RUNTIME}typedef uint32_t E_a;\nenum {\n    E_a_X = 0\n};\ntypedef uint32_t E_b;\nenum {\n    E_b_X = 0\n};\ntypedef uint32_t E_b;\nenum {\n    E_b_X = 0\n};\ntypedef uint32_t E_a;\nenum {\n    E_a_X = 0\n};\n"
+    hp_assert_fails(s, dup_enum, "C header declares enum `E_b` twice")
+
+    let dup_td: str = "${HP_RUNTIME}typedef uint32_t T_a;\ntypedef uint32_t T_b;\ntypedef uint32_t T_b;\ntypedef uint32_t T_a;\n"
+    hp_assert_fails(s, dup_td, "C header declares typedef `T_b` twice")
+}
+
+test "header duplicate detection checks functions, structs, enums, then typedefs" {
+    let s: Schema = parse_schema(HP_EMPTY_SCHEMA)?
+    let fn_and_struct: str = "${HP_RUNTIME}typedef struct S_dup {\n    int64_t x;\n} S_dup;\ntypedef struct S_dup {\n    int64_t x;\n} S_dup;\nextern void dm_dup(void);\nextern void dm_dup(void);\n"
+    hp_assert_fails(s, fn_and_struct, "C header declares `dm_dup` twice")
+
+    let struct_and_enum: str = "${HP_RUNTIME}typedef uint32_t E_dup;\nenum {\n    E_dup_X = 0\n};\ntypedef uint32_t E_dup;\nenum {\n    E_dup_X = 0\n};\ntypedef struct S_dup {\n    int64_t x;\n} S_dup;\ntypedef struct S_dup {\n    int64_t x;\n} S_dup;\n"
+    hp_assert_fails(s, struct_and_enum, "C header declares struct `S_dup` twice")
+
+    let enum_and_td: str = "${HP_RUNTIME}typedef uint32_t T_first;\ntypedef uint32_t T_first;\ntypedef uint32_t E_dup;\nenum {\n    E_dup_X = 0\n};\ntypedef uint32_t E_dup;\nenum {\n    E_dup_X = 0\n};\n"
+    hp_assert_fails(s, enum_and_td, "C header declares enum `E_dup` twice")
+}
+
+test "size and alignment static assert matching preserves exact prefix and delimiter rules" {
+    let s: Schema = parse_schema(HP_POINT_SCHEMA)?
+    let ok_size: str = "_Static_assert(sizeof(demo_Point) == 16, \"size\");\n"
+    let ok_align: str = "_Static_assert(_Alignof(demo_Point) == 8, \"align\");\n"
+    let no_size: str = "`demo_Point`: header has no size static assert"
+    let no_align: str = "`demo_Point`: header has no alignment static assert"
+
+    let r1: Report = validate(s, parse_header("${HP_RUNTIME}${HP_POINT_BODY}${ok_size}${ok_align}"))?
+    assert r1.symbols == 0u64 && r1.types == 1u64
+
+    let r2: Report = validate(s, parse_header("${HP_RUNTIME}${HP_POINT_BODY}_Static_assert(sizeof(demo_Point) == 16);\n_Static_assert(_Alignof(demo_Point) == 8);\n"))?
+    assert r2.types == 1u64
+
+    let r3: Report = validate(s, parse_header("${HP_RUNTIME}${HP_POINT_BODY}   _Static_assert(sizeof(demo_Point) == 16);\n\t_Static_assert(_Alignof(demo_Point) == 8);\n"))?
+    assert r3.types == 1u64
+
+    hp_assert_point_fails(s, ok_align, no_size)
+    hp_assert_point_fails(s, ok_size, no_align)
+    hp_assert_point_fails(s, "_Static_assert(sizeof(demo_Point2) == 16);\n${ok_align}", no_size)
+    hp_assert_point_fails(s, "_Static_assert( sizeof(demo_Point) == 16);\n${ok_align}", no_size)
+    hp_assert_point_fails(s, "_Static_assert(sizeof( demo_Point ) == 16);\n${ok_align}", no_size)
+    hp_assert_point_fails(s, "_Static_assert(sizeof(demo_Point)== 16);\n${ok_align}", no_size)
+    hp_assert_point_fails(s, "_Static_assert(sizeof(demo_Point) ==16);\n${ok_align}", no_size)
+    hp_assert_point_fails(s, "/* _Static_assert(sizeof(demo_Point) == 16); */\n${ok_align}", no_size)
+    hp_assert_point_fails(s, "// _Static_assert(sizeof(demo_Point) == 16);\n${ok_align}", no_size)
+
+    hp_assert_point_fails(s, "${ok_size}_Static_assert(_Alignof(demo_Point2) == 8);\n", no_align)
+    hp_assert_point_fails(s, "${ok_size}_Static_assert( _Alignof(demo_Point) == 8);\n", no_align)
+    hp_assert_point_fails(s, "${ok_size}_Static_assert(_Alignof( demo_Point ) == 8);\n", no_align)
+    hp_assert_point_fails(s, "${ok_size}_Static_assert(_Alignof(demo_Point)== 8);\n", no_align)
+    hp_assert_point_fails(s, "${ok_size}_Static_assert(_Alignof(demo_Point) ==8);\n", no_align)
+
+    let untrimmed: Header = parse_header("${HP_RUNTIME}${HP_POINT_BODY}${ok_align}")
+    untrimmed.lines.push(" _Static_assert(sizeof(demo_Point) == 16);")
+    let fu: Option<Fault> = hp_validate_err(s, untrimmed)
+    assert fu is .Some(e) && e.why == no_size
+}
+
+test "assert message containing another sizeof does not satisfy a second record" {
+    let s: Schema = parse_schema("${HP_POINT_SCHEMA}record Other\n  y i64\n")?
+    let hdr: str = "${HP_RUNTIME}${HP_POINT_BODY}typedef struct demo_Other {\n    int64_t y;\n} demo_Other;\n_Static_assert(sizeof(demo_Point) == 16, \"sizeof(demo_Other) == 8\");\n_Static_assert(_Alignof(demo_Point) == 8);\n_Static_assert(_Alignof(demo_Other) == 8);\n"
+    hp_assert_fails(s, hdr, "`demo_Other`: header has no size static assert")
+}
+
+test "undeclared symbol check ignores runtime declarations and names the first extra symbol" {
+    let s: Schema = parse_schema(HP_EMPTY_SCHEMA)?
+    let ok: Report = validate(s, parse_header(HP_RUNTIME))?
+    assert ok.symbols == 0u64 && ok.types == 0u64
+
+    let extra: str = "${HP_RUNTIME}extern void dm_extra_first(void);\nextern void dm_extra_second(void);\n"
+    hp_assert_fails(s, extra, "C header declares symbols the schema does not own: dm_extra_first")
+}
+
+test "large header with more than 48 records, enums, typedefs, and functions validates cleanly" {
+    let schema: str = HP_EMPTY_SCHEMA.clone()
+    let header: str = HP_RUNTIME.clone()
+    let i: u64 = 0u64
+    while i < 60u64 {
+        schema.push("record Rec${i}\n  x i64\n")
+        schema.push("enum En${i} u32\n  a 0\n  b 1\n")
+        schema.push("fn add${i}(a u64, b u64) -> u64 as dm_add${i}\n")
+        header.push("typedef struct demo_Rec${i} {\n    int64_t x;\n} demo_Rec${i};\n")
+        header.push("_Static_assert(sizeof(demo_Rec${i}) == 8, \"size\");\n")
+        header.push("_Static_assert(_Alignof(demo_Rec${i}) == 8, \"align\");\n")
+        header.push("typedef uint32_t demo_En${i};\nenum {\n    demo_En${i}_A = 0,\n    demo_En${i}_B = 1\n};\n")
+        header.push("_Static_assert(sizeof(demo_En${i}) == 4, \"size\");\n")
+        header.push("_Static_assert(_Alignof(demo_En${i}) == 4, \"align\");\n")
+        header.push("extern uint64_t dm_add${i}(uint64_t a, uint64_t b);\n")
+        i += 1u64
+    }
+    let s: Schema = parse_schema(schema)?
+    let r: Report = validate(s, parse_header(header))?
+    assert r.symbols == 60u64 && r.types == 120u64
+
+    let missing_fn: str = header.replace("extern uint64_t dm_add59(uint64_t a, uint64_t b);\n", "")
+    assert_header_error(s, missing_fn, ["dm_add59"])
+
+    let missing_align: str = header.replace("_Static_assert(_Alignof(demo_En59) == 4, \"align\");\n", "")
+    hp_assert_fails(s, missing_align, "`demo_En59`: header has no alignment static assert")
+
+    let extra_why = "C header declares symbols the schema does not own: dm_extra_last"
+    hp_assert_fails(s, "${header}extern void dm_extra_last(void);\n", extra_why)
+
+    let with_dup = "${header}extern uint64_t dm_add0(uint64_t a, uint64_t b);\n"
+    hp_assert_fails(s, with_dup, "C header declares `dm_add0` twice")
+}
