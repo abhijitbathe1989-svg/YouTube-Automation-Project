@@ -1,0 +1,219 @@
+namespace studio.research
+
+/// Source category used for research provenance.
+@derive(Copy, std.Eq, std.Show)
+pub enum SourceKind {
+    Primary,
+    Secondary,
+}
+
+/// Retrieval state. Only Retrieved sources can support research claims.
+@derive(Copy, std.Eq, std.Show)
+pub enum SourceState {
+    Candidate,
+    Retrieved,
+    Rejected,
+}
+
+/// Separates factual statements from predictions and commentary.
+@derive(Copy, std.Eq, std.Show)
+pub enum ClaimKind {
+    Fact,
+    Forecast,
+    Opinion,
+}
+
+/// Research report lifecycle before fact-checking.
+@derive(Copy, std.Eq, std.Show)
+pub enum ResearchStatus {
+    Draft,
+    ReadyForFactCheck,
+    Blocked,
+}
+
+/// Normalized task accepted by the Research Agent.
+/// idempotency_key must be stable for the same request revision.
+@derive(std.Eq, std.Show)
+pub struct ResearchRequest {
+    pub request_id: str,
+    pub idempotency_key: str,
+    pub topic: str,
+    pub language: str,
+    pub audience: str,
+    pub requested_source_count: u64,
+    pub question_count: u64,
+}
+
+/// A focused question generated from the research objective.
+@derive(std.Eq, std.Show)
+pub struct ResearchQuestion {
+    pub question_id: str,
+    pub prompt: str,
+    pub scope: str,
+}
+
+/// A source record with retrieval and provenance metadata.
+/// Timestamps must be normalized RFC 3339 UTC strings by the retrieval adapter.
+/// content_hash must be "sha256:" followed by 64 lowercase hexadecimal characters.
+@derive(std.Eq, std.Show)
+pub struct ResearchSource {
+    pub source_id: str,
+    pub canonical_url: str,
+    pub publisher: str,
+    pub title: str,
+    pub published_at: str,
+    pub retrieved_at: str,
+    pub content_hash: str,
+    pub kind: SourceKind,
+    pub state: SourceState,
+}
+
+/// A claim extracted from retrieved research material.
+/// Each source and excerpt is linked by ID rather than represented by counts.
+@derive(std.Eq)
+pub struct ResearchClaim {
+    pub claim_id: str,
+    pub claim_text: str,
+    pub kind: ClaimKind,
+    pub source_id: str,
+    pub evidence_excerpt: str,
+    pub evidence_location: str,
+    pub uncertainty_note: str,
+}
+
+/// Structured report passed to the Fact-check Agent.
+/// Readiness is derived from the actual source/claim/evidence collections.
+@derive(std.Eq)
+pub struct ResearchReport {
+    pub report_id: str,
+    pub request_id: str,
+    pub sources: [ResearchSource],
+    pub claims: [ResearchClaim],
+    pub unresolved_gaps: [str],
+    pub status: ResearchStatus,
+}
+
+/// Reject incomplete research requests and unreasonable collection limits.
+pub fn request_is_valid(request: ResearchRequest) -> bool {
+    !request.request_id.trim().is_empty()
+        && !request.idempotency_key.trim().is_empty()
+        && !request.topic.trim().is_empty()
+        && !request.language.trim().is_empty()
+        && !request.audience.trim().is_empty()
+        && request.requested_source_count > 0
+        && request.requested_source_count <= 100
+        && request.question_count > 0
+        && request.question_count <= 50
+}
+
+/// Research questions must have a stable identifier, prompt and scope.
+pub fn question_is_valid(question: ResearchQuestion) -> bool {
+    !question.question_id.trim().is_empty()
+        && !question.prompt.trim().is_empty()
+        && !question.scope.trim().is_empty()
+}
+
+/// Only retrieved HTTPS sources with complete provenance can be used as evidence.
+/// URL parsing, redirect validation and SSRF controls remain retrieval-adapter duties.
+pub fn source_is_usable(source: ResearchSource) -> bool {
+    !source.source_id.trim().is_empty()
+        && source.canonical_url.starts_with("https://")
+        && !source.canonical_url.contains(" ")
+        && !source.publisher.trim().is_empty()
+        && !source.title.trim().is_empty()
+        && !source.published_at.trim().is_empty()
+        && !source.retrieved_at.trim().is_empty()
+        && source.content_hash.starts_with("sha256:")
+        && source.content_hash.len() == 71
+        && source.state == .Retrieved
+}
+
+/// A source reference must resolve to a retrieved source in this report.
+pub fn source_reference_is_usable(source_id: str, sources: [ResearchSource]) -> bool {
+    for source in sources {
+        if source.source_id == source_id { return source_is_usable(source) }
+    }
+    false
+}
+
+/// Claims need explicit source links and evidence excerpts.
+/// Forecasts must carry an explicit uncertainty note.
+pub fn claim_is_ready_for_fact_check(claim: ResearchClaim, sources: [ResearchSource]) -> bool {
+    if claim.claim_id.trim().is_empty()
+        || claim.claim_text.trim().is_empty()
+        || claim.source_id.trim().is_empty()
+        || claim.evidence_excerpt.trim().is_empty()
+        || claim.evidence_location.trim().is_empty()
+        || !source_reference_is_usable(claim.source_id, sources)
+        || (claim.kind == .Forecast && claim.uncertainty_note.trim().is_empty()) {
+        return false
+    }
+    true
+}
+
+/// The report advances only when every claim and evidence link is traceable.
+pub fn report_is_ready_for_fact_check(report: ResearchReport) -> bool {
+    if report.report_id.trim().is_empty()
+        || report.request_id.trim().is_empty()
+        || report.sources.len() == 0
+        || report.claims.len() == 0
+        || report.unresolved_gaps.len() > 0
+        || report.status != .ReadyForFactCheck {
+        return false
+    }
+    for source in report.sources {
+        if !source_is_usable(source) { return false }
+    }
+    for claim in report.claims {
+        if !claim_is_ready_for_fact_check(claim, report.sources) { return false }
+    }
+    true
+}
+
+/// Deterministic probe used to wire the module into the application.
+pub fn research_probe() -> bool {
+    let request = ResearchRequest {
+        request_id: "research-demo-001",
+        idempotency_key: "research-demo-001:rev-1",
+        topic: "AI technology developments",
+        language: "mr-IN",
+        audience: "Marathi-speaking general audience",
+        requested_source_count: 10,
+        question_count: 5,
+    }
+    let source = ResearchSource {
+        source_id: "src-demo-001",
+        canonical_url: "https://example.org/ai-report",
+        publisher: "Example Research Institute",
+        title: "AI Research Report",
+        published_at: "2026-12-15T00:00:00Z",
+        retrieved_at: "2027-01-01T00:00:00Z",
+        content_hash: "sha256:0123456789012345678901234567890123456789012345678901234567890123",
+        kind: .Primary,
+        state: .Retrieved,
+    }
+    let claim = ResearchClaim {
+        claim_id: "claim-demo-001",
+        claim_text: "AI adoption is changing technology workflows.",
+        kind: .Fact,
+        source_id: "src-demo-001",
+        evidence_excerpt: "The report describes changes in technology workflows.",
+        evidence_location: "page 4, section 2",
+        uncertainty_note: "",
+    }
+    let report = ResearchReport {
+        report_id: "report-demo-001",
+        request_id: "research-demo-001",
+        sources: [source],
+        claims: [claim],
+        unresolved_gaps: [],
+        status: .ReadyForFactCheck,
+    }
+    request_is_valid(request)
+        && question_is_valid(ResearchQuestion {
+            question_id: "question-demo-001",
+            prompt: "What changed in AI technology?",
+            scope: "2027 technology developments",
+        })
+        && report_is_ready_for_fact_check(report)
+}

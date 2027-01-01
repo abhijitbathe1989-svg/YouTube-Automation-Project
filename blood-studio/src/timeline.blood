@@ -32,18 +32,21 @@ pub fn timeline_is_valid(plan: TimelinePlan) -> bool {
         && profile_is_valid(plan.profile)
 }
 
-/// Render readiness requires editorial approval, complete narration,
-/// approved visual rights, and a structurally valid timeline.
-pub fn render_is_allowed(
-    plan: TimelinePlan,
+/// Named readiness fields avoid positional Boolean flags at call sites.
+@derive(Copy, std.Eq, std.Show)
+pub struct RenderReadiness {
     script_approved: bool,
     narration_ready: bool,
     all_visual_rights_approved: bool,
-) -> bool {
+}
+
+/// Render readiness requires editorial approval, complete narration,
+/// approved visual rights, and a structurally valid timeline.
+pub fn render_is_allowed(plan: TimelinePlan, readiness: RenderReadiness) -> bool {
     timeline_is_valid(plan)
-        && script_approved
-        && narration_ready
-        && all_visual_rights_approved
+        && readiness.script_approved
+        && readiness.narration_ready
+        && readiness.all_visual_rights_approved
 }
 
 pub fn timeline_probe() -> bool {
@@ -58,4 +61,9 @@ pub fn timeline_probe() -> bool {
         profile: profile,
     }
     timeline_is_valid(plan)
+        && render_is_allowed(plan, RenderReadiness {
+            script_approved: true,
+            narration_ready: true,
+            all_visual_rights_approved: true,
+        })
 }
