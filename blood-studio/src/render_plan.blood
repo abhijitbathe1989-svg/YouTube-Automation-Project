@@ -38,16 +38,8 @@ pub fn render_job_is_valid(job: RenderJob) -> bool {
 
 /// Human-readable preview only; do not execute this string through a shell.
 pub fn ffmpeg_preview(job: RenderJob) -> str {
-    "ffmpeg -f concat -safe 0 -i " + job.input_manifest_path
-        + " -r " + std.text.show(job.frames_per_second)
-        + " -vf scale=" + std.text.show(job.width) + ":" + std.text.show(job.height)
-        + " -c:v " + job.video_codec
-        + " -preset veryfast -crf " + std.text.show(job.quality_crf)
-        + " -c:a " + job.audio_codec
-        + " -pix_fmt yuv420p -movflags +faststart "
-        + job.output_mp4_path
+    "ffmpeg -f concat -safe 0 -i ${job.input_manifest_path} -r ${std.text.show(job.frames_per_second)} -vf scale=${std.text.show(job.width)}:${std.text.show(job.height)} -c:v ${job.video_codec} -preset veryfast -crf ${std.text.show(job.quality_crf)} -c:a ${job.audio_codec} -pix_fmt yuv420p -movflags +faststart ${job.output_mp4_path}"
 }
-
 pub fn render_plan_probe() -> bool {
     let job = RenderJob {
         input_manifest_path: "workspace/render/concat.txt",
