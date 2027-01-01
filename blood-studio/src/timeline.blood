@@ -61,4 +61,9 @@ pub fn timeline_probe() -> bool {
         profile: profile,
     }
     timeline_is_valid(plan)
+        && render_is_allowed(plan, RenderReadiness {
+            script_approved: true,
+            narration_ready: true,
+            all_visual_rights_approved: true,
+        })
 }
