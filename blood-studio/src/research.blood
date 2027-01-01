@@ -83,7 +83,7 @@ pub struct ResearchClaim {
     pub claim_id: str,
     pub claim_text: str,
     pub kind: ClaimKind,
-    pub source_ids: [str],
+    pub source_id: str,
     pub evidence: [ResearchEvidence],
     pub uncertainty_note: str,
 }
@@ -150,38 +150,19 @@ pub fn evidence_is_usable(evidence: ResearchEvidence, sources: [ResearchSource])
     false
 }
 
-/// A source reference must resolve to a retrieved source in this report.
-pub fn source_reference_is_usable(source_id: str, sources: [ResearchSource]) -> bool {
-    for source in sources {
-        if source.source_id == source_id { return source_is_usable(source) }
-    }
-    false
-}
-
-/// An evidence excerpt must be attached to a source explicitly referenced by its claim.
-pub fn claim_references_source(claim: ResearchClaim, source_id: str) -> bool {
-    for referenced_id in claim.source_ids {
-        if referenced_id == source_id { return true }
-    }
-    false
-}
-
 /// Claims need explicit source links and evidence excerpts.
 /// Forecasts must carry an explicit uncertainty note.
 pub fn claim_is_ready_for_fact_check(claim: ResearchClaim, sources: [ResearchSource]) -> bool {
     if claim.claim_id.trim().is_empty()
         || claim.claim_text.trim().is_empty()
-        || claim.source_ids.len() == 0
+        || claim.source_id.trim().is_empty()
         || claim.evidence.len() == 0
         || (claim.kind == .Forecast && claim.uncertainty_note.trim().is_empty()) {
         return false
     }
-    for source_id in claim.source_ids {
-        if !source_reference_is_usable(source_id, sources) { return false }
-    }
     for evidence in claim.evidence {
         if !evidence_is_usable(evidence, sources) { return false }
-        if !claim_references_source(claim, evidence.source_id) { return false }
+        if evidence.source_id != claim.source_id { return false }
     }
     true
 }
@@ -231,7 +212,7 @@ pub fn research_probe() -> bool {
         claim_id: "claim-demo-001",
         claim_text: "AI adoption is changing technology workflows.",
         kind: .Fact,
-        source_ids: ["src-demo-001".to_owned()],
+        source_id: "src-demo-001",
         evidence: [ResearchEvidence {
             source_id: "src-demo-001",
             excerpt: "The report describes changes in technology workflows.",
