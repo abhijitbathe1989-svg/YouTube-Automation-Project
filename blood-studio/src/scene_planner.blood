@@ -1,0 +1,43 @@
+namespace studio.scene_planner
+
+/// One storyboard scene mapped to a script section.
+@derive(std.Eq, std.Show)
+pub struct SceneBrief {
+    scene_id: str,
+    script_section_id: str,
+    narration_text: str,
+    visual_brief: str,
+    subtitle_text: str,
+    duration_seconds: u64,
+    source_reference_count: u64,
+}
+
+/// Scene validation blocks empty narration, missing visual direction,
+/// missing captions, missing provenance and zero-duration scenes.
+pub fn scene_is_valid(scene: SceneBrief) -> bool {
+    scene.scene_id != ""
+        && scene.script_section_id != ""
+        && scene.narration_text != ""
+        && scene.visual_brief != ""
+        && scene.subtitle_text != ""
+        && scene.duration_seconds > 0
+        && scene.source_reference_count > 0
+}
+
+/// A scene can be rendered only after its asset-rights review is approved.
+pub fn scene_assets_are_approved(scene_valid: bool, rights_approved: bool) -> bool {
+    scene_valid && rights_approved
+}
+
+pub fn scene_planner_probe() -> bool {
+    let scene = SceneBrief {
+        scene_id: "scene-001",
+        script_section_id: "section-hook",
+        narration_text: "नमस्कार. आजच्या AI अपडेटमध्ये आपले स्वागत आहे.",
+        visual_brief: "Clean technology newsroom, verified story-related visuals.",
+        subtitle_text: "आजच्या AI अपडेटमध्ये आपले स्वागत आहे.",
+        duration_seconds: 12,
+        source_reference_count: 1,
+    }
+    scene_is_valid(scene)
+}

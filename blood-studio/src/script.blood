@@ -1,0 +1,58 @@
+namespace studio.script
+
+/// A script section is the smallest editorial unit sent to the scene planner.
+@derive(std.Eq, std.Show)
+pub struct ScriptSection {
+    section_id: str,
+    heading: str,
+    narration: str,
+    duration_seconds: u64,
+}
+
+/// A versioned long-form script package. Research references remain attached
+/// to the package so later scenes can retain provenance.
+@derive(std.Eq, std.Show)
+pub struct ScriptPackage {
+    content_id: str,
+    language: str,
+    title: str,
+    hook: str,
+    section_count: u64,
+    estimated_duration_seconds: u64,
+    source_count: u64,
+    fact_check_passed: bool,
+    editorial_approved: bool,
+}
+
+/// Reject incomplete scripts before storyboard generation.
+pub fn script_is_valid(script: ScriptPackage) -> bool {
+    script.content_id != ""
+        && script.language != ""
+        && script.title != ""
+        && script.hook != ""
+        && script.section_count > 0
+        && script.estimated_duration_seconds > 0
+        && script.source_count > 0
+        && script.fact_check_passed
+}
+
+/// Editorial approval is an independent gate after script validation.
+pub fn script_can_enter_production(script: ScriptPackage) -> bool {
+    script_is_valid(script) && script.editorial_approved
+}
+
+/// Probe used by the application entry point and CI to ensure this module is wired.
+pub fn script_probe() -> bool {
+    let script = ScriptPackage {
+        content_id: "demo-ai-news-001",
+        language: "mr-IN",
+        title: "AI News Marathi — Demo",
+        hook: "आजच्या महत्त्वाच्या AI बातम्या समजून घेऊया.",
+        section_count: 5,
+        estimated_duration_seconds: 600,
+        source_count: 3,
+        fact_check_passed: true,
+        editorial_approved: true,
+    }
+    script_can_enter_production(script)
+}

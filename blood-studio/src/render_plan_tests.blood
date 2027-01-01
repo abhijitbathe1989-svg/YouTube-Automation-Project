@@ -1,0 +1,42 @@
+namespace studio.render_plan
+
+test "valid long-form render job uses fast H264 profile" {
+    let job = RenderJob {
+        input_manifest_path: "workspace/render/concat.txt",
+        output_mp4_path: "workspace/output/final.mp4",
+        width: 1920,
+        height: 1080,
+        frames_per_second: 30,
+        video_codec: "libx264",
+        audio_codec: "aac",
+        quality_crf: 23,
+    }
+    assert render_job_is_valid(job)
+    assert ffmpeg_preview(job).contains("-preset veryfast")
+    assert ffmpeg_preview(job).contains("-movflags +faststart")
+}
+
+test "invalid paths and unsupported aspect ratio are rejected" {
+    let job = RenderJob {
+        input_manifest_path: "workspace/render/concat.txt\n-malicious",
+        output_mp4_path: "workspace/output/final.mp4",
+        width: 1920,
+        height: 1080,
+        frames_per_second: 30,
+        video_codec: "libx264",
+        audio_codec: "aac",
+        quality_crf: 23,
+    }
+    assert !render_job_is_valid(job)
+    let portrait = RenderJob {
+        input_manifest_path: "workspace/render/concat.txt",
+        output_mp4_path: "workspace/output/final.mp4",
+        width: 1080,
+        height: 1920,
+        frames_per_second: 30,
+        video_codec: "libx264",
+        audio_codec: "aac",
+        quality_crf: 23,
+    }
+    assert !render_job_is_valid(portrait)
+}

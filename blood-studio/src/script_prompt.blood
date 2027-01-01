@@ -1,0 +1,57 @@
+namespace studio.script_prompt
+
+/// Provider-neutral inputs for generating a long-form YouTube script.
+@derive(std.Eq, std.Show)
+pub struct ScriptBrief {
+    topic: str,
+    audience: str,
+    language: str,
+    niche: str,
+    target_duration_minutes: u64,
+    tone: str,
+    verified_source_notes: str,
+}
+
+/// Validate the brief before handing it to an external language model.
+pub fn brief_is_valid(brief: ScriptBrief) -> bool {
+    brief.topic != ""
+        && brief.audience != ""
+        && brief.language != ""
+        && brief.niche != ""
+        && brief.target_duration_minutes > 0
+        && brief.tone != ""
+        && brief.verified_source_notes != ""
+}
+
+/// Build a structured prompt. This does not call an AI provider; it creates
+/// a deterministic, auditable request payload for a separately configured adapter.
+pub fn build_script_prompt(brief: ScriptBrief) -> str {
+    """
+You are a professional YouTube long-form scriptwriter.
+Create a complete, original script using only the verified source notes below.
+Topic: ${brief.topic}
+Niche: ${brief.niche}
+Audience: ${brief.audience}
+Language: ${brief.language}
+Target duration (minutes): ${brief.target_duration_minutes}
+Tone: ${brief.tone}
+Required structure: opening hook, context, clearly separated sections, transitions, conclusion, and viewer call-to-action.
+For every factual claim, retain a source reference. Do not invent facts, quotations, dates, statistics, or citations. Mark uncertainty explicitly.
+Return scene-friendly sections with narration text, on-screen text suggestions, visual direction, and source references.
+Verified source notes:
+${brief.verified_source_notes}
+"""
+}
+
+pub fn script_prompt_probe() -> bool {
+    let brief = ScriptBrief {
+        topic: "AI industry weekly developments",
+        audience: "Marathi-speaking general audience",
+        language: "Marathi",
+        niche: "AI News",
+        target_duration_minutes: 12,
+        tone: "clear, factual, professional",
+        verified_source_notes: "Source A: verified announcement. Source B: official documentation.",
+    }
+    brief_is_valid(brief) && build_script_prompt(brief).contains("Verified source notes:")
+}

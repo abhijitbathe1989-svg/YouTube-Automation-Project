@@ -1,0 +1,55 @@
+namespace studio.render_plan
+
+/// Validated FFmpeg settings for a long-form MP4 render.
+/// Paths are passed as separate process arguments by the future worker adapter;
+/// they must never be interpolated into a shell command.
+@derive(std.Eq, std.Show)
+pub struct RenderJob {
+    input_manifest_path: str,
+    output_mp4_path: str,
+    width: u64,
+    height: u64,
+    frames_per_second: u64,
+    video_codec: str,
+    audio_codec: str,
+    quality_crf: u64,
+}
+
+/// Reject empty or line-breaking paths before building a render job.
+pub fn path_is_safe(path: str) -> bool {
+    path != "" && !path.contains("\n") && !path.contains("\r")
+}
+
+/// This first fast-render profile uses H.264/AAC, 30 FPS and CRF 23.
+/// The renderer must invoke FFmpeg with an argv array, not shell interpolation.
+pub fn render_job_is_valid(job: RenderJob) -> bool {
+    path_is_safe(job.input_manifest_path)
+        && path_is_safe(job.output_mp4_path)
+        && job.width > 0
+        && job.height > 0
+        && job.width * 9 == job.height * 16
+        && job.frames_per_second >= 24
+        && job.frames_per_second <= 60
+        && job.video_codec == "libx264"
+        && job.audio_codec == "aac"
+        && job.quality_crf >= 18
+        && job.quality_crf <= 28
+}
+
+/// Human-readable preview only; do not execute this string through a shell.
+pub fn ffmpeg_preview(job: RenderJob) -> str {
+    "ffmpeg -f concat -safe 0 -i ${job.input_manifest_path} -r ${std.text.show(job.frames_per_second)} -vf scale=${std.text.show(job.width)}:${std.text.show(job.height)} -c:v ${job.video_codec} -preset veryfast -crf ${std.text.show(job.quality_crf)} -c:a ${job.audio_codec} -pix_fmt yuv420p -movflags +faststart ${job.output_mp4_path}"
+}
+pub fn render_plan_probe() -> bool {
+    let job = RenderJob {
+        input_manifest_path: "workspace/render/concat.txt",
+        output_mp4_path: "workspace/output/final.mp4",
+        width: 1920,
+        height: 1080,
+        frames_per_second: 30,
+        video_codec: "libx264",
+        audio_codec: "aac",
+        quality_crf: 23,
+    }
+    render_job_is_valid(job)
+}

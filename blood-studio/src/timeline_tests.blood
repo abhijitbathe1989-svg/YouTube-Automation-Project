@@ -1,0 +1,48 @@
+namespace studio.timeline
+
+test "Full HD 16:9 timeline is valid" {
+    let profile = RenderProfile {
+        width: 1920,
+        height: 1080,
+        frames_per_second: 30,
+    }
+    let plan = TimelinePlan {
+        scene_count: 20,
+        total_duration_seconds: 900,
+        profile: profile,
+    }
+    assert profile_is_valid(profile)
+    assert timeline_is_valid(plan)
+}
+
+test "portrait or invalid frame-rate profile is rejected" {
+    let portrait = RenderProfile {
+        width: 1080,
+        height: 1920,
+        frames_per_second: 30,
+    }
+    let invalid_rate = RenderProfile {
+        width: 1920,
+        height: 1080,
+        frames_per_second: 10,
+    }
+    assert !profile_is_valid(portrait)
+    assert !profile_is_valid(invalid_rate)
+}
+
+test "render requires script narration and visual approval" {
+    let profile = RenderProfile {
+        width: 1920,
+        height: 1080,
+        frames_per_second: 30,
+    }
+    let plan = TimelinePlan {
+        scene_count: 20,
+        total_duration_seconds: 900,
+        profile: profile,
+    }
+    assert render_is_allowed(plan, true, true, true)
+    assert !render_is_allowed(plan, false, true, true)
+    assert !render_is_allowed(plan, true, false, true)
+    assert !render_is_allowed(plan, true, true, false)
+}

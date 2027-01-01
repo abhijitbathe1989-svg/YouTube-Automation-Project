@@ -1,0 +1,58 @@
+namespace studio.render_worker
+
+/// Execute the validated render plan using the host's FFmpeg binary.
+/// All values are passed as individual argv entries; no shell is involved.
+/// The host must provide FFmpeg on PATH and writable workspace directories.
+pub fn run_ffmpeg(job: studio.render_plan.RenderJob) -> std.sys.Output
+    needs { std.sys.Process }
+    fails { std.sys.IoError } {
+    if !studio.render_plan.render_job_is_valid(job) {
+        fail std.sys.io(std.sys.IoKind.Invalid, job.output_mp4_path)
+    };
+
+    let cmd = std.sys.command("ffmpeg");
+    std.sys.arg(mut cmd, "-hide_banner");
+    std.sys.arg(mut cmd, "-y");
+    std.sys.arg(mut cmd, "-f");
+    std.sys.arg(mut cmd, "concat");
+    std.sys.arg(mut cmd, "-safe");
+    std.sys.arg(mut cmd, "0");
+    std.sys.arg(mut cmd, "-i");
+    std.sys.arg(mut cmd, job.input_manifest_path);
+    std.sys.arg(mut cmd, "-r");
+    std.sys.arg(mut cmd, std.text.show(job.frames_per_second));
+    std.sys.arg(mut cmd, "-vf");
+    std.sys.arg(mut cmd, "scale=${std.text.show(job.width)}:${std.text.show(job.height)}");
+    std.sys.arg(mut cmd, "-c:v");
+    std.sys.arg(mut cmd, job.video_codec);
+    std.sys.arg(mut cmd, "-preset");
+    std.sys.arg(mut cmd, "veryfast");
+    std.sys.arg(mut cmd, "-crf");
+    std.sys.arg(mut cmd, std.text.show(job.quality_crf));
+    std.sys.arg(mut cmd, "-c:a");
+    std.sys.arg(mut cmd, job.audio_codec);
+    std.sys.arg(mut cmd, "-pix_fmt");
+    std.sys.arg(mut cmd, "yuv420p");
+    std.sys.arg(mut cmd, "-movflags");
+    std.sys.arg(mut cmd, "+faststart");
+    std.sys.arg(mut cmd, job.output_mp4_path);
+
+    // Bound runaway cloud jobs; callers can classify TimedOut and retry safely.
+    std.sys.timeout(mut cmd, 7200000000000u64);
+    std.sys.Process.run_status(cmd)?
+}
+
+/// Pure probe for package startup and CI; it never launches an external process.
+pub fn render_worker_probe() -> bool {
+    let job = studio.render_plan.RenderJob {
+        input_manifest_path: "workspace/render/concat.txt",
+        output_mp4_path: "workspace/output/final.mp4",
+        width: 1920,
+        height: 1080,
+        frames_per_second: 30,
+        video_codec: "libx264",
+        audio_codec: "aac",
+        quality_crf: 23,
+    }
+    studio.render_plan.render_job_is_valid(job)
+}

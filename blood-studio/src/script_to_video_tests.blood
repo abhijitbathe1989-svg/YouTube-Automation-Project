@@ -1,0 +1,49 @@
+namespace studio.script
+
+test "complete fact-checked script can enter production after approval" {
+    let script = ScriptPackage {
+        content_id: "ai-news-001",
+        language: "mr-IN",
+        title: "AI News Marathi",
+        hook: "आजच्या महत्त्वाच्या AI बातम्या.",
+        section_count: 6,
+        estimated_duration_seconds: 720,
+        source_count: 4,
+        fact_check_passed: true,
+        editorial_approved: true,
+    }
+    assert script_is_valid(script)
+    assert script_can_enter_production(script)
+}
+
+test "script without sources or fact-check cannot enter production" {
+    let script = ScriptPackage {
+        content_id: "ai-news-002",
+        language: "mr-IN",
+        title: "AI News Marathi",
+        hook: "आजच्या महत्त्वाच्या AI बातम्या.",
+        section_count: 6,
+        estimated_duration_seconds: 720,
+        source_count: 0,
+        fact_check_passed: false,
+        editorial_approved: true,
+    }
+    assert !script_is_valid(script)
+    assert !script_can_enter_production(script)
+}
+
+test "editorial approval remains mandatory" {
+    let script = ScriptPackage {
+        content_id: "ai-news-003",
+        language: "mr-IN",
+        title: "AI News Marathi",
+        hook: "आजच्या महत्त्वाच्या AI बातम्या.",
+        section_count: 6,
+        estimated_duration_seconds: 720,
+        source_count: 4,
+        fact_check_passed: true,
+        editorial_approved: false,
+    }
+    assert script_is_valid(script)
+    assert !script_can_enter_production(script)
+}

@@ -1,0 +1,31 @@
+namespace studio.script_prompt
+
+test "valid script brief produces a structured prompt" {
+    let brief = ScriptBrief {
+        topic: "AI industry weekly developments",
+        audience: "Marathi-speaking general audience",
+        language: "Marathi",
+        niche: "AI News",
+        target_duration_minutes: 12,
+        tone: "clear, factual, professional",
+        verified_source_notes: "Source A: official announcement.",
+    }
+    assert brief_is_valid(brief)
+    let prompt = build_script_prompt(brief)
+    assert prompt.contains("AI industry weekly developments")
+    assert prompt.contains("Source A: official announcement.")
+    assert prompt.contains("Do not invent facts")
+}
+
+test "missing verified source notes blocks script generation brief" {
+    let brief = ScriptBrief {
+        topic: "AI industry weekly developments",
+        audience: "Marathi-speaking general audience",
+        language: "Marathi",
+        niche: "AI News",
+        target_duration_minutes: 12,
+        tone: "clear, factual, professional",
+        verified_source_notes: "",
+    }
+    assert !brief_is_valid(brief)
+}

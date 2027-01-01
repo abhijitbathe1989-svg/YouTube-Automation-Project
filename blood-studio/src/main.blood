@@ -121,14 +121,20 @@ fn can_publish(gate: PublicationGate) -> bool {
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let request = ContentRequest {
         niche: .AiTechnology,
-        format: .ShortVertical,
-        duration_seconds: 45,
+        format: .LongForm,
+        duration_seconds: 600,
     }
     let _request_probe = request_is_valid(request)
     let _render_probe = can_start_rendering(.Approved, .Approved)
     let _notebooklm_probe = studio.notebooklm.policy_probe()
     let _workflow_probe = advance(.Intake, .NoApproval)
     let _publication_probe = can_publish(.BothApprovalsMissing)
+    let _script_probe = studio.script.script_probe()
+    let _script_prompt_probe = studio.script_prompt.script_prompt_probe()
+    let _scene_probe = studio.scene_planner.scene_planner_probe()
+    let _timeline_probe = studio.timeline.timeline_probe()
+    let _render_plan_probe = studio.render_plan.render_plan_probe()
+    let _render_worker_probe = studio.render_worker.render_worker_probe()
     std.sys.Stdio.write_out(std.bytes.of_str(
         "BLOOD YouTube Studio\\nDomain model: initialized\\nWorkflow gate core: ready\\nExternal publishing: disabled; human approval required\\n"
     ))?
