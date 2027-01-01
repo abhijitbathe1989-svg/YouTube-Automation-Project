@@ -1,5 +1,30 @@
 namespace studio
 
+test "all supported content niches are modeled" {
+    let request = ContentRequest {
+        niche: .AiTechnology,
+        format: .ShortVertical,
+        duration_seconds: 45,
+    }
+    assert request_is_valid(request)
+}
+
+test "zero duration content requests are rejected" {
+    let request = ContentRequest {
+        niche: .Education,
+        format: .LongForm,
+        duration_seconds: 0,
+    }
+    assert !request_is_valid(request)
+}
+
+test "rendering requires approved script and assets" {
+    assert !can_start_rendering(.NoApproval, .Approved)
+    assert !can_start_rendering(.Approved, .NoApproval)
+    assert !can_start_rendering(.QaFailed, .Approved)
+    assert can_start_rendering(.Approved, .Approved)
+}
+
 test "research can proceed to a script draft" {
     assert advance(.Intake, .NoApproval) == .Some(.Research)
     assert advance(.Research, .NoApproval) == .Some(.ScriptDraft)

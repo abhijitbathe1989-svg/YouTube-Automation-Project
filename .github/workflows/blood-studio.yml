@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "feat/blood-youtube-studio-mvp-2027-01-01"
+      - "feat/blood-studio-domain-orchestration-2027-01-01"
   pull_request:
     branches:
       - main
