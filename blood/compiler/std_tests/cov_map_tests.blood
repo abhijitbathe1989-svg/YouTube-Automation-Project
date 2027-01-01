@@ -1,0 +1,177 @@
+namespace blood.std_tests;
+
+priv fn numbered_str_map(keys: [str]) -> Map<str, u64> {
+    let m: Map<str, u64> = Map.new()
+    for i: u64 in 0..keys.len() {
+        m.insert(keys[i].clone(), i + 1)
+    }
+    m
+}
+
+priv fn churn_byte_key(i: u64) -> Vec<u8> {
+    [(65 + (i & 31)).to_u8(), (48 + (i >> 3)).to_u8()]
+}
+
+test "insert, get, contains and lookup on an empty map" {
+    let m: Map<str, u64> = Map.new()
+    assert m.len() == 0
+    assert !m.contains("a")
+    assert m.lookup("a") is Option.None
+    assert (try m.get("a")) is .Err(std.NotFound {})
+    m.insert("a", 7)
+    assert m.len() == 1
+    assert m.contains("a")
+    assert (m.get("a") ?? 0) == 7
+    assert m.lookup("a") == Option.Some { value: 7 }
+}
+
+test "insert keeps an existing key's place and replaces its value" {
+    let m: Map<str, u64> = numbered_str_map(["a", "b", "c"])
+    m.insert("b", 20)
+    assert m.keys() == ["a", "b", "c"]
+    assert m.values() == [1, 20, 3]
+}
+
+test "remove returns the value and moves the last entry into the hole" {
+    let m: Map<str, u64> = numbered_str_map(["a", "b", "c", "d"])
+    assert m.remove("a") == .Some(1)
+    assert m.len() == 3
+    assert m.keys() == ["d", "b", "c"]
+    assert (m.get("c") ?? 0) == 3
+    assert m.remove("a").is_none()
+    assert m.len() == 3
+}
+
+test "shift_remove keeps every later entry in order" {
+    let m: Map<str, u64> = numbered_str_map(["a", "b", "c", "d"])
+    assert m.shift_remove("a") == .Some(1)
+    assert m.keys() == ["b", "c", "d"]
+    assert m.shift_remove("zz").is_none()
+    assert m.len() == 3
+}
+
+test "remove reports whether the key was there" {
+    let m: Map<str, u64> = numbered_str_map(["a"])
+    assert m.remove("a").is_some()
+    assert m.remove("a").is_none()
+    assert m.len() == 0
+}
+
+test "remove on a map of one empties it" {
+    let m: Map<str, u64> = numbered_str_map(["only"])
+    assert m.remove("only") == .Some(1)
+    assert m.len() == 0
+    assert !m.contains("only")
+    assert m.remove("only").is_none()
+    m.insert("only", 2)
+    assert (m.get("only") ?? 0) == 2
+}
+
+test "remove of the last entry keeps every earlier one in place" {
+    let m: Map<str, u64> = numbered_str_map(["a", "b", "c"])
+    assert m.remove("c") == .Some(3)
+    assert m.keys() == ["a", "b"]
+    assert (m.get("b") ?? 0) == 2
+}
+
+test "get_or_insert_with makes a value only for a missing key" {
+    let m: Map<str, u64> = Map.new()
+    let first: u64 = m.get_or_insert_with("x", || -> u64 { 7 })
+    let again: u64 = m.get_or_insert_with("x", || -> u64 { 9 })
+    assert first == 7 && again == 7
+    assert m.len() == 1
+    let zero: u64 = m.get_or_insert_with("y", || -> u64 { 0 })
+    assert zero == 0 && m.len() == 2 && (m.get("y") ?? 5) == 0
+}
+
+test "many inserts keep every key findable, and removals shrink the map" {
+    let m: Map<u64, u64> = Map.new()
+    for i: u64 in 0..200 {
+        m.insert(i * 7919, i)
+    }
+    assert m.len() == 200
+    for i: u64 in 0..200 {
+        std.test.assert_msg((m.get(i * 7919) ?? 9999) == i, "all i=$i")
+    }
+    for i: u64 in 0..100 {
+        assert m.remove(i * 7919) == .Some(i)
+    }
+    assert m.len() == 100
+    assert m.contains(100 * 7919)
+    assert !m.contains(0)
+    for i: u64 in 100..200 {
+        std.test.assert_msg((m.get(i * 7919) ?? 9999) == i, "rest i=$i")
+    }
+}
+
+test "the index of each key is the index the key list holds it at" {
+    let m: Map<str, u64> = numbered_str_map(["a", "b", "c"])
+    let b_at: u64 = try { m.index_of("b")? } catch { std.NotFound {} => 99 }
+    let ks: Vec<str> = m.keys()
+    assert b_at == 1 && ks[b_at] == "b"
+    assert (try m.index_of("z")) is .Err(std.NotFound {})
+}
+
+test "index_of_slice looks up a byte key without copying it" {
+    let m: Map<Vec<u8>, u64> = Map.new()
+    let ab: Vec<u8> = [97, 98]
+    m.insert(ab.clone(), 1)
+    m.insert([99, 100], 2)
+    assert m.len() == 2
+    assert (m.index_of_slice(ab.view_of()) catch { std.NotFound {} => 99 }) == 0
+    let framed: Vec<u8> = [0, 97, 98, 0]
+    assert m.index_of_slice_opt(framed.view_of()[1..3]) == .Some(0)
+    assert m.index_of_slice_opt(framed.view_of()) is .None
+    let miss: Vec<u8> = [122]
+    assert (try m.index_of_slice(miss.view_of())) is .Err(std.NotFound {})
+}
+
+test "a set keeps items once, and its items list the live entries" {
+    let s: Set<str> = Set.new()
+    assert s.len() == 0 && !s.contains("a")
+    assert s.insert("a")
+    assert !s.insert("a")
+    assert s.insert("b")
+    assert s.len() == 2 && s.contains("b")
+    assert s.items() == ["a", "b"]
+    assert s.remove("a")
+    assert s.len() == 1 && !s.contains("a")
+    assert !s.remove("zz")
+    s.insert("c")
+    s.insert("d")
+    assert s.shift_remove("c")
+    assert s.items() == ["b", "d"]
+    assert !s.shift_remove("c")
+}
+
+test "SwissTable tombstone churn reuses deleted slots and keeps find/index_of_slice exact" {
+    let m: Map<u64, u64> = Map.new()
+    for i: u64 in 0..24 {
+        m.insert(i, i * 3)
+    }
+    for step: u64 in 0..400 {
+        let add_k: u64 = step + 24
+        assert m.remove(step) == .Some(step * 3)
+        m.insert(add_k, add_k * 3)
+        assert m.len() == 24
+    }
+    for i: u64 in 400..424 {
+        assert (m.get(i) ?? 0) == i * 3
+        assert !m.contains(i - 400)
+    }
+    let bm: Map<Vec<u8>, u64> = Map.new()
+    for i: u64 in 0..32 {
+        bm.insert(churn_byte_key(i), i)
+    }
+    for i: u64 in 0..16 {
+        let k: Vec<u8> = churn_byte_key(i)
+        assert bm.remove(k) == Option<u64>.Some { value: i }
+        assert bm.index_of_slice_opt(k.view_of()) is .None
+    }
+    for i: u64 in 16..32 {
+        let k: Vec<u8> = churn_byte_key(i)
+        let at: u64 = try { bm.index_of_slice(k.view_of())? } catch { std.NotFound {} => 999 }
+        assert bm.index_of_slice_opt(k.view_of()) == .Some(at)
+        assert at < bm.len() && bm.values()[at] == i
+    }
+}

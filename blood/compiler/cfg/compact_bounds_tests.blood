@@ -1,0 +1,220 @@
+namespace blood.cfg;
+
+priv fn cb_base(with_span: bool) -> Cfg {
+    let g = Cfg { entry: blood.Ordinal.of(0) }
+    g.types.nodes.push(blood.TyNode.Unit)
+    g.header.ret = blood.Ordinal.of(0)
+    blood.Column.append(mut g.locals, CfgLocal { ty: blood.Ordinal.of(0), binder: blood.Binder.Move })
+    blood.Column.append(mut g.temps, blood.Ordinal.of(0))
+    blood.Column.append(mut g.paths, Path { root: Root.Local { local: blood.Ordinal.of(0) }, steps: [], up: Option<PathId>.None })
+    blood.Column.append(mut g.places, Place { root: Root.Local { local: blood.Ordinal.of(0) }, steps: [], ty: blood.Ordinal.of(0), path: blood.Ordinal.of(0), up: Option<PlaceId>.None })
+    blood.Column.append(mut g.ops, Op.Pure { dst: blood.Ordinal.of(0), scalar: Scalar.Lit { bits: 0 }, args: [], traps: false })
+    if with_span { blood.Column.append(mut g.spans, Option<u32>.None) }
+    blood.Column.append(mut g.uses, UseSite { place: blood.Ordinal.of(0), how: Use.Value, op: blood.Ordinal.of(0) })
+    blood.Column.append(mut g.blocks, Block { ops: [blood.Ordinal.of(0)], term: Term.Return { value: blood.Ordinal.of(0) }, loop_head: Option<u32>.None })
+    g
+}
+
+priv fn cb_is_malformed(base: Cfg, folds: Vec<BlockId>) -> bool {
+    let g = base.clone()
+    let blocks = g.blocks.rows.clone()
+    let uses = g.uses.rows.clone()
+    let table = g.closures.clone()
+    try {
+        let _ = compact(mut g, mut blocks, mut uses, Set.new<OpId>(), folds, mut table)?
+        false
+    } catch {
+        blood.Unsupported { feature: blood.Feature.Construct { what: blood.Construct.Malformed }, .. } => true
+        blood.Unsupported { .. } => false
+    }
+}
+
+priv fn cb_empty_call() -> Op {
+    Op.Call { dst: blood.Ordinal.of(0), callee: blood.Callee.Local { local: 0 }, args: [], type_args: [], evidence: [], conventions: [] }
+}
+
+priv fn cb_run(mut g: Cfg) -> (Vec<Option<OpId>>, Vec<UseSite>) fails { blood.Unsupported } {
+    let blocks = g.blocks.rows.clone()
+    let uses = g.uses.rows.clone()
+    let table = g.closures.clone()
+    let out = compact(mut g, mut blocks, mut uses, Set.new<OpId>(), [], mut table)?
+    (out, uses)
+}
+
+test "CFG2R-1: compact rejects out-of-range block_call.op on identity and slow paths" {
+    let b0: BlockId = blood.Ordinal.of(0)
+    let op0: OpId = blood.Ordinal.of(0)
+    let op1: OpId = blood.Ordinal.of(1)
+    let opmax: OpId = blood.Ordinal.of(std.u32.MAX_U64)
+
+    // Valid control succeeds on both slow path (missing spans) and identity path (aligned spans).
+    for with_span in [false, true] {
+        let g = cb_base(with_span)
+        blood.put(mut g.ops, op0, cb_empty_call())?
+        g.block_calls = [BlockCall { op: op0 }]
+        let (out, _uses) = cb_run(mut g)?
+        assert out == [Option.Some(op0)]
+        assert g.block_calls.len() == 1 && g.block_calls[0].op == op0
+    }
+
+    // OOB bc.op (exact boundary nops == 1 and u32.MAX) rejected on both slow and identity paths,
+    // whether or not block 0 contains an Op.Call.
+    for with_span in [false, true] {
+        for use_call in [false, true] {
+            for bad_op in [op1, opmax] {
+                let g = cb_base(with_span)
+                if use_call { blood.put(mut g.ops, op0, cb_empty_call())? }
+                g.block_calls = [BlockCall { op: bad_op }]
+                assert cb_is_malformed(g, [])
+                assert cb_is_malformed(g, [b0])
+            }
+        }
+    }
+
+    // In-bounds bc.op pointing to a dropped op in an unreachable block is dropped cleanly.
+    let g_dead = cb_base(true)
+    let dead_op = blood.push_id(mut g_dead.ops, cb_empty_call())
+    blood.Column.append(mut g_dead.spans, Option<u32>.None)
+    let _ = blood.push_id(mut g_dead.blocks, Block { ops: [dead_op], term: Term.Return { value: blood.Ordinal.of(0) }, loop_head: Option<u32>.None })
+    g_dead.block_calls = [BlockCall { op: dead_op }]
+    let _ = cb_run(mut g_dead)?
+    assert g_dead.block_calls.len() == 0
+}
+
+test "CFG2R-1: compact rejects out-of-range block op IDs on identity and slow paths" {
+    let b0: BlockId = blood.Ordinal.of(0)
+    let op0: OpId = blood.Ordinal.of(0)
+    let op1: OpId = blood.Ordinal.of(1)
+    let opmax: OpId = blood.Ordinal.of(std.u32.MAX_U64)
+
+    for with_span in [false, true] {
+        for bad_op in [op1, opmax] {
+            // Alone in the entry block.
+            let g_only = cb_base(with_span)
+            blood.put(mut g_only.blocks, b0, Block { ops: [bad_op], term: Term.Return { value: blood.Ordinal.of(0) }, loop_head: Option<u32>.None })?
+            assert cb_is_malformed(g_only, [])
+
+            // Following op0 (so kept_ops would equal nops if unchecked).
+            let g_both = cb_base(with_span)
+            blood.put(mut g_both.blocks, b0, Block { ops: [op0, bad_op], term: Term.Return { value: blood.Ordinal.of(0) }, loop_head: Option<u32>.None })?
+            assert cb_is_malformed(g_both, [])
+            assert cb_is_malformed(g_both, [b0])
+        }
+    }
+}
+
+test "CFG2R-3: compact keeps sites via Cfg.each_role and rejects short Op.Call conventions" {
+    let b0: BlockId = blood.Ordinal.of(0)
+    let t0: TempId = blood.Ordinal.of(0)
+    let op0: OpId = blood.Ordinal.of(0)
+    let s0: UseId = blood.Ordinal.of(0)
+
+    // Use site acquired at dropped op0 survives via kept op1 (Op.Call) and re-homes to new OpId(0).
+    let g = cb_base(false)
+    let op1 = blood.push_id(mut g.ops, Op.Call { dst: t0, callee: blood.Callee.Local { local: 0 }, args: [Arg.Site { site: s0 }], type_args: [], evidence: [], conventions: [blood.Binder.View] })
+    blood.put(mut g.blocks, b0, Block { ops: [op1], term: Term.Return { value: t0 }, loop_head: Option<u32>.None })?
+    let (out, uses) = cb_run(mut g)?
+    assert out == [Option<OpId>.None, Option.Some(op0)]
+    assert uses.len() == 1 && uses[0].op == op0
+
+    // Pre-validate Op.Call with fewer conventions than args fails malformed instead of panicking.
+    let g_bad = cb_base(false)
+    blood.put(mut g_bad.ops, op0, Op.Call { dst: t0, callee: blood.Callee.Local { local: 0 }, args: [Arg.Site { site: s0 }], type_args: [], evidence: [], conventions: [] })?
+    assert cb_is_malformed(g_bad, [])
+}
+
+test "expand_cfg evidence walkers stay linear on shared diamonds and deduplicate stateful revisits" {
+    let sp0 = blood.SlotPath { slots: [0u16] }
+    let sp1 = blood.SlotPath { slots: [1u16] }
+    let evs: Vec<blood.Evidence> = [.Impl { slot: sp0.clone(), args: [], inner: [] }]
+    for k in 1u64..=30u64 {
+        let prev: blood.EvidenceId = blood.Ordinal.of(k - 1u64)
+        evs.push(.Impl { slot: sp0.clone(), args: [], inner: [prev, prev] })
+    }
+    let kind = blood.DefKind.Service { origin: [0u8; 16], ops: [] }
+    assert !x_ev_reaches_ambient_bound(kind, evs, blood.Ordinal.of(28u64), 0u64)
+    // Skewed revisit: node 30 (height 30) at depth 1 (31 ok), then via 31 at depth 2 (32 >= 32).
+    evs.push(.Impl { slot: sp0.clone(), args: [], inner: [blood.Ordinal.of(30u64)] })
+    evs.push(.Impl { slot: sp0.clone(), args: [], inner: [blood.Ordinal.of(30u64), blood.Ordinal.of(31u64)] })
+    assert x_ev_reaches_ambient_bound(kind, evs, blood.Ordinal.of(32u64), 0u64)
+    let cyc: Vec<blood.Evidence> = [.Impl { slot: sp0.clone(), args: [], inner: [blood.Ordinal.of(0u64), blood.Ordinal.of(0u64)] }]
+    assert x_ev_reaches_ambient_bound(kind, cyc, blood.Ordinal.of(0u64), 0u64)
+
+    let w64 = blood.TyNode.Int { signed: false, bits: 64u8 }
+    let pure_l = blood.Sig { hash: blood.zero_hash(), generics: [], types: blood.Types { nodes: [] }, node: .Layer { services: [], self_ty: .None, params: [], needs: [] } }
+    let state_l = blood.Sig { hash: blood.zero_hash(), generics: [], types: blood.Types { nodes: [w64] }, node: .Layer { services: [], self_ty: .None, params: [], needs: [], state: [blood.SigStateField { name: "n", ty: blood.Ordinal.of(0), init: .None }] } }
+    let env = blood.Sigs { slot: [0u32, 1u32], defs: Vec.filled(2, blood.zero_hash()), sigs: [pure_l, state_l], edges: [[], []] }
+
+    // x_ev_needs_arena stays linear on a 28-level diamond and fails closed on skew and cycles.
+    let xo = XOut {
+        env: env.clone(),
+        kind,
+        bodies: [],
+        types: blood.Types { nodes: [] },
+        locals: blood.Column.new<blood.LocalId, CfgLocal>(),
+        evidence: evs.clone(),
+        closures: blood.Column.new<blood.ClosureId, CfgClosure>(),
+    }
+    assert !x_ev_needs_arena(xo, blood.Ordinal.of(28u64), 0u32, false, 0u64)
+    assert x_ev_needs_arena(xo, blood.Ordinal.of(32u64), 0u32, false, 0u64)
+    xo.evidence = cyc.clone()
+    assert x_ev_needs_arena(xo, blood.Ordinal.of(0u64), 0u32, false, 0u64)
+
+    // x_call_state_plan: 30-level stateless diamond emits 0 items; a shared stateful node visited
+    // twice emits 1 item in first-visit pre-order.
+    let g = cb_base(false)
+    g.evidence = [.Impl { slot: sp0.clone(), args: [], inner: [] }]
+    for k in 1u64..=63u64 {
+        let prev: blood.EvidenceId = blood.Ordinal.of(k - 1u64)
+        g.evidence.push(.Impl { slot: sp0.clone(), args: [], inner: [prev, prev] })
+    }
+    let m = XMap { locals: [] }
+    let plan: Vec<Option<(PlaceId, Option<blood.LocalId>)>> = []
+    let r30: [blood.EvidenceId; 1] = [blood.Ordinal.of(30u64)]
+    x_call_state_plan(env, g.evidence, m, r30[0..1], mut plan, 0u32)?
+    assert plan.len() == 0
+    // Skewed revisit: node 63 (height 63) at depth 1 (64 ok), then via 64 at depth 2 (65 > 64).
+    g.evidence.push(.Impl { slot: sp0.clone(), args: [], inner: [blood.Ordinal.of(63u64)] })
+    g.evidence.push(.Impl { slot: sp0.clone(), args: [], inner: [blood.Ordinal.of(63u64), blood.Ordinal.of(64u64)] })
+    let r65: [blood.EvidenceId; 1] = [blood.Ordinal.of(65u64)]
+    assert try { x_call_state_plan(env, g.evidence, m, r65[0..1], mut plan, 0u32)?; false } catch { ExpandCfgStop.Gap { .. } => true, _ => ? }
+    let st_id: blood.EvidenceId = blood.Ordinal.of(g.evidence.len())
+    g.evidence.push(.Impl { slot: sp1.clone(), args: [], inner: [] })
+    let wrap_id: blood.EvidenceId = blood.Ordinal.of(g.evidence.len())
+    g.evidence.push(.Impl { slot: sp0.clone(), args: [], inner: [st_id] })
+    let root_id: blood.EvidenceId = blood.Ordinal.of(g.evidence.len())
+    g.evidence.push(.Impl { slot: sp0, args: [], inner: [blood.Ordinal.of(20u64), wrap_id, wrap_id] })
+    let r_root: [blood.EvidenceId; 1] = [root_id]
+    x_call_state_plan(env, g.evidence, m, r_root[0..1], mut plan, 0u32)?
+    assert plan.len() == 1 && plan[0] is Option.None
+
+    // Cross-bound splice: two inherited stateful branches sharing base (0..3) under a local
+    // stateful wrapper (3) emit [None, Some(left), Some(base), Some(right)].
+    let xb_evs: Vec<blood.Evidence> = [
+        .Impl { slot: sp1.clone(), args: [], inner: [] },
+        .Impl { slot: sp1.clone(), args: [], inner: [blood.Ordinal.of(0u64)] },
+        .Impl { slot: sp1.clone(), args: [], inner: [blood.Ordinal.of(0u64)] },
+        .Impl { slot: sp1, args: [], inner: [blood.Ordinal.of(1u64), blood.Ordinal.of(2u64)] },
+    ]
+    let p_base: PlaceId = blood.Ordinal.of(10u64)
+    let p_left: PlaceId = blood.Ordinal.of(11u64)
+    let p_right: PlaceId = blood.Ordinal.of(12u64)
+    let xm = XMap { locals: [], caller_ev_len: 3u64, ev_state_pool: [(p_left, .None), (p_base, .None), (p_right, .None)] }
+    let _ = xm.ev_state_at.insert(1u64, (0u64, 1u64))
+    let _ = xm.ev_state_at.insert(0u64, (1u64, 1u64))
+    let _ = xm.ev_state_at.insert(2u64, (2u64, 1u64))
+    let xb_plan: Vec<Option<(PlaceId, Option<blood.LocalId>)>> = []
+    let xb_root: [blood.EvidenceId; 1] = [blood.Ordinal.of(3u64)]
+    x_call_state_plan(env, xb_evs, xm, xb_root[0..1], mut xb_plan, 0u32)?
+    assert xb_plan.len() == 4
+    assert xb_plan[0] is Option.None
+    assert xb_plan[1] is Option.Some { value: (p, _) } && p == p_left
+    assert xb_plan[2] is Option.Some { value: (p, _) } && p == p_base
+    assert xb_plan[3] is Option.Some { value: (p, _) } && p == p_right
+    // Missing caller entry fails closed with Gap.
+    let _ = xm.ev_state_at.remove(0u64)
+    assert try { x_call_state_plan(env, xb_evs, xm, xb_root[0..1], mut xb_plan, 0u32)?; false } catch { ExpandCfgStop.Gap { .. } => true, _ => ? }
+
+    let r0: [blood.EvidenceId; 1] = [blood.Ordinal.of(0u64)]
+    assert try { x_call_state_plan(env, cyc, m, r0[0..1], mut plan, 0u32)?; false } catch { ExpandCfgStop.Gap { .. } => true, _ => ? }
+}

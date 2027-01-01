@@ -1,0 +1,74 @@
+namespace blood.std_tests;
+
+/// MemFs is explicit state (a layer cannot hold the caller's value), so a test drives its
+/// in-memory file system through the MemFs methods over its own fs. Each failing op is checked
+/// for its IoKind with try.
+test "mem fs writes, reads, stats and lists its files" {
+    let fs: std.r#test.MemFs = std.r#test.MemFs.new()
+    std.r#test.MemFs.write(mut fs, "/a.txt", [104, 105])?
+    let got: std.Vec<u8> = std.r#test.MemFs.read(fs, "/a.txt")?
+    assert got.len() == 2 && got[0] == 104
+    let st: std.sys.Stat = std.r#test.MemFs.stat(fs, "/a.txt")?
+    assert st.kind is std.sys.FileKind.File && st.len == 2
+    std.r#test.MemFs.create_dir(mut fs, "/d")?
+    std.r#test.MemFs.write(mut fs, "/d/x.txt", [7])?
+    let entries: std.Vec<std.sys.DirEntry> = std.r#test.MemFs.list(fs, "/d")?
+    assert entries.len() == 1
+    assert entries[0].name == "x.txt" && entries[0].kind is std.sys.FileKind.File
+    let dir_st: std.sys.Stat = std.r#test.MemFs.stat(fs, "/d")?
+    assert dir_st.kind is std.sys.FileKind.Dir
+}
+
+test "mem fs ops fail with their IoKind" {
+    let fs: std.r#test.MemFs = std.r#test.MemFs.new()
+    assert (try fs.write("/no/hi.txt", [1])) is .Err(std.sys.IoError { kind: .NotFound, .. })
+    std.r#test.MemFs.create_dir(mut fs, "/d")?
+    assert (try fs.write("/d", [1])) is .Err(std.sys.IoError { kind: .IsDir, .. })
+    std.r#test.MemFs.write(mut fs, "/f.txt", [1])?
+    assert (try fs.list("/f.txt")) is .Err(std.sys.IoError { kind: .NotDir, .. })
+    assert (try fs.read("/d")) is .Err(std.sys.IoError { kind: .IsDir, .. })
+    assert (try fs.create_dir("/d")) is .Err(std.sys.IoError { kind: .Exists, .. })
+}
+
+test "mem fs removes and renames" {
+    let fs: std.r#test.MemFs = std.r#test.MemFs.new()
+    std.r#test.MemFs.write(mut fs, "/a.txt", [1, 2])?
+    std.r#test.MemFs.remove(mut fs, "/a.txt")?
+    assert (try fs.read("/a.txt")) is .Err(std.sys.IoError { kind: .NotFound, .. })
+    std.r#test.MemFs.create_dir(mut fs, "/d")?
+    std.r#test.MemFs.write(mut fs, "/d/b.txt", [3])?
+    assert (try fs.remove("/d")) is .Err(std.sys.IoError { kind: .NotEmpty, .. })
+    std.r#test.MemFs.remove(mut fs, "/d/b.txt")?
+    std.r#test.MemFs.remove(mut fs, "/d")?
+    assert (try fs.remove("/")) is .Err(std.sys.IoError { kind: .IsDir, .. })
+    std.r#test.MemFs.write(mut fs, "/r.txt", [9])?
+    std.r#test.MemFs.rename(mut fs, "/r.txt", "/moved.txt")?
+    let moved: std.Vec<u8> = std.r#test.MemFs.read(fs, "/moved.txt")?
+    assert moved.len() == 1 && moved[0] == 9
+    assert (try fs.rename("/nope.txt", "/x.txt")) is .Err(std.sys.IoError { kind: .NotFound, .. })
+}
+
+test "mem fs symlinks read, stat and resolve" {
+    let fs: std.r#test.MemFs = std.r#test.MemFs.new()
+    std.r#test.MemFs.write(mut fs, "/real.txt", [9])?
+    std.r#test.MemFs.symlink(mut fs, "/link", "real.txt")?
+    let target: str = std.r#test.MemFs.read_link(fs, "/link")?
+    assert target == "real.txt"
+    let link_st: std.sys.Stat = std.r#test.MemFs.stat(fs, "/link")?
+    assert link_st.kind is std.sys.FileKind.Symlink && link_st.len == "real.txt".len
+    assert (try fs.read_link("/real.txt")) is .Err(std.sys.IoError { kind: .Invalid, .. })
+    let res: str = std.r#test.MemFs.resolve(fs, "/link")?
+    assert res == "/real.txt"
+}
+
+test "mem fs read_text and read_into return the file's bytes" {
+    let fs: std.r#test.MemFs = std.r#test.MemFs.new()
+    std.r#test.MemFs.write(mut fs, "/hi.txt", [72, 105])?
+    let text: str = std.r#test.MemFs.read_text(fs, "/hi.txt")?
+    assert text == "Hi"
+    let into: std.bytes.Bytes = std.bytes.Bytes.new()
+    std.r#test.MemFs.read_into(fs, "/hi.txt", mut into)?
+    assert into.len() == 2
+    assert into.byte(0) == 72
+    assert into.byte(1) == 105
+}
