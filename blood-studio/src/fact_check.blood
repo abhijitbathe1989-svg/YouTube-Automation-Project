@@ -117,7 +117,7 @@ pub fn report_is_ready_for_editorial(
     }
 
     for claim in research.claims {
-        let mut matching_decisions = 0
+        let matching_decisions = 0
         for decision in report.decisions {
             if decision.claim_id == claim.claim_id {
                 matching_decisions += 1
