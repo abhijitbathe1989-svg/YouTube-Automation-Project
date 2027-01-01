@@ -26,7 +26,8 @@ pub fn brief_is_valid(brief: ScriptBrief) -> bool {
 /// Build a structured prompt. This does not call an AI provider; it creates
 /// a deterministic, auditable request payload for a separately configured adapter.
 pub fn build_script_prompt(brief: ScriptBrief) -> str {
-    """You are a professional YouTube long-form scriptwriter.
+    """
+You are a professional YouTube long-form scriptwriter.
 Create a complete, original script using only the verified source notes below.
 Topic: ${brief.topic}
 Niche: ${brief.niche}
