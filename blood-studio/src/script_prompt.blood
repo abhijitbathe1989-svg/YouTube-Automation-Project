@@ -39,7 +39,8 @@ Required structure: opening hook, context, clearly separated sections, transitio
 For every factual claim, retain a source reference. Do not invent facts, quotations, dates, statistics, or citations. Mark uncertainty explicitly.
 Return scene-friendly sections with narration text, on-screen text suggestions, visual direction, and source references.
 Verified source notes:
-${brief.verified_source_notes}"""
+${brief.verified_source_notes}
+"""
 }
 
 pub fn script_prompt_probe() -> bool {
