@@ -1,6 +1,6 @@
 namespace studio
 
-/// Lifecycle stages managed by the MVP workflow control plane.
+/// Lifecycle stages managed by the workflow control plane.
 @derive(Copy, std.Eq, std.Show)
 pub enum Stage {
     Intake,
@@ -14,7 +14,7 @@ pub enum Stage {
     ReadyForManualUpload,
 }
 
-/// A named gate signal prevents ambiguous boolean arguments.
+/// Named workflow gate signal.
 @derive(Copy, std.Eq, std.Show)
 enum GateSignal {
     NoApproval,
@@ -32,8 +32,41 @@ enum PublicationGate {
     BothApproved,
 }
 
-/// Returns the next stage only when the required gate is satisfied.
-/// This function changes workflow state only; it never uploads or publishes.
+/// User-selectable automation levels.
+@derive(Copy, std.Eq, std.Show)
+pub enum AutopilotMode {
+    Manual,
+    Assisted,
+    Supervised,
+    Autonomous,
+    Continuous,
+}
+
+/// Actions governed by the autopilot permission policy.
+@derive(Copy, std.Eq, std.Show)
+pub enum AutopilotAction {
+    Research,
+    DraftScript,
+    GenerateMedia,
+    RenderVideo,
+    RunQualityChecks,
+    ReadAnalytics,
+    ScheduleVideo,
+    PublishVideo,
+    SpendOverLimit,
+    DeleteContent,
+    ChangeCredentials,
+    ChangeChannelSettings,
+}
+
+/// The policy engine's decision. This is not an execution result.
+@derive(Copy, std.Eq, std.Show)
+pub enum AutopilotDecision {
+    HumanApprovalRequired,
+    MayRunAutomatically,
+}
+
+/// Returns the next workflow stage only when its gate is satisfied.
 fn advance(stage: Stage, gate: GateSignal) -> Option<Stage> {
     match stage {
         .Intake => .Some(.Research),
@@ -48,15 +81,67 @@ fn advance(stage: Stage, gate: GateSignal) -> Option<Stage> {
     }
 }
 
-/// Publishing is permitted only when both independent approvals exist.
+/// Publishing requires both independent approvals.
 fn can_publish(gate: PublicationGate) -> bool {
     gate == .BothApproved
+}
+
+/// Returns the policy decision for a mode/action pair.
+/// Even autonomous modes cannot bypass sensitive-action approval.
+pub fn autopilot_decision(mode: AutopilotMode, action: AutopilotAction) -> AutopilotDecision {
+    match mode {
+        .Manual => .HumanApprovalRequired,
+        .Assisted => .HumanApprovalRequired,
+        .Supervised => match action {
+            .Research => .MayRunAutomatically,
+            .DraftScript => .MayRunAutomatically,
+            .GenerateMedia => .MayRunAutomatically,
+            .RenderVideo => .MayRunAutomatically,
+            .RunQualityChecks => .MayRunAutomatically,
+            .ReadAnalytics => .MayRunAutomatically,
+            .ScheduleVideo => .MayRunAutomatically,
+            .PublishVideo => .HumanApprovalRequired,
+            .SpendOverLimit => .HumanApprovalRequired,
+            .DeleteContent => .HumanApprovalRequired,
+            .ChangeCredentials => .HumanApprovalRequired,
+            .ChangeChannelSettings => .HumanApprovalRequired,
+        },
+        .Autonomous => match action {
+            .Research => .MayRunAutomatically,
+            .DraftScript => .MayRunAutomatically,
+            .GenerateMedia => .MayRunAutomatically,
+            .RenderVideo => .MayRunAutomatically,
+            .RunQualityChecks => .MayRunAutomatically,
+            .ReadAnalytics => .MayRunAutomatically,
+            .ScheduleVideo => .MayRunAutomatically,
+            .PublishVideo => .HumanApprovalRequired,
+            .SpendOverLimit => .HumanApprovalRequired,
+            .DeleteContent => .HumanApprovalRequired,
+            .ChangeCredentials => .HumanApprovalRequired,
+            .ChangeChannelSettings => .HumanApprovalRequired,
+        },
+        .Continuous => match action {
+            .Research => .MayRunAutomatically,
+            .DraftScript => .MayRunAutomatically,
+            .GenerateMedia => .MayRunAutomatically,
+            .RenderVideo => .MayRunAutomatically,
+            .RunQualityChecks => .MayRunAutomatically,
+            .ReadAnalytics => .MayRunAutomatically,
+            .ScheduleVideo => .MayRunAutomatically,
+            .PublishVideo => .HumanApprovalRequired,
+            .SpendOverLimit => .HumanApprovalRequired,
+            .DeleteContent => .HumanApprovalRequired,
+            .ChangeCredentials => .HumanApprovalRequired,
+            .ChangeChannelSettings => .HumanApprovalRequired,
+        },
+    }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let _workflow_probe = advance(.Intake, .NoApproval)
     let _publication_probe = can_publish(.BothApprovalsMissing)
+    let _autopilot_probe = autopilot_decision(.Supervised, .Research)
     std.sys.Stdio.write_out(std.bytes.of_str(
-        "BLOOD YouTube Studio MVP\\nWorkflow gate core: ready\\nExternal publishing: disabled; human approval required\\n"
+        "BLOOD YouTube Studio\\nAutopilot policy core: ready\\nModes: Manual, Assisted, Supervised, Autonomous, Continuous\\nPublishing: human approval required\\n"
     ))?
 }
