@@ -150,6 +150,22 @@ pub fn evidence_is_usable(evidence: ResearchEvidence, sources: [ResearchSource])
     false
 }
 
+/// A source reference must resolve to a retrieved source in this report.
+pub fn source_reference_is_usable(source_id: str, sources: [ResearchSource]) -> bool {
+    for source in sources {
+        if source.source_id == source_id { return source_is_usable(source) }
+    }
+    false
+}
+
+/// An evidence excerpt must be attached to a source explicitly referenced by its claim.
+pub fn claim_references_source(claim: ResearchClaim, source_id: str) -> bool {
+    for referenced_id in claim.source_ids {
+        if referenced_id == source_id { return true }
+    }
+    false
+}
+
 /// Claims need explicit source links and evidence excerpts.
 /// Forecasts must carry an explicit uncertainty note.
 pub fn claim_is_ready_for_fact_check(claim: ResearchClaim, sources: [ResearchSource]) -> bool {
@@ -161,21 +177,11 @@ pub fn claim_is_ready_for_fact_check(claim: ResearchClaim, sources: [ResearchSou
         return false
     }
     for source_id in claim.source_ids {
-        let mut found = false
-        for source in sources {
-            if source.source_id == source_id && source_is_usable(source) {
-                found = true
-            }
-        }
-        if !found { return false }
+        if !source_reference_is_usable(source_id, sources) { return false }
     }
     for evidence in claim.evidence {
         if !evidence_is_usable(evidence, sources) { return false }
-        let mut referenced = false
-        for source_id in claim.source_ids {
-            if source_id == evidence.source_id { referenced = true }
-        }
-        if !referenced { return false }
+        if !claim_references_source(claim, evidence.source_id) { return false }
     }
     true
 }
